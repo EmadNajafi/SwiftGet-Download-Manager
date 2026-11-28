@@ -58,10 +58,13 @@
                             Margin="8,0,0,0" Click="Browse_Click" ToolTip="{l:Tr Browse}">
                         <TextBlock Style="{StaticResource Glyph}" Text="&#xE838;" FontSize="14"/>
                     </Button>
-                    <TextBox x:Name="FolderBox" Height="36" VerticalContentAlignment="Center" FlowDirection="LeftToRight"/>
+                    <!-- type a folder or pick one used before -->
+                    <ComboBox x:Name="FolderBox" Height="36" IsEditable="True" IsTextSearchEnabled="False"
+                              VerticalContentAlignment="Center" FlowDirection="LeftToRight" ToolTip="{l:Tr FolderRecentHint}"/>
                 </DockPanel>
             </StackPanel>
         </Grid>
+        <CheckBox x:Name="RememberBox" Foreground="{DynamicResource Text}" Margin="0,10,0,0"/>
 
         <!-- file information -->
         <Border Style="{StaticResource Card}" Margin="0,20,0,0" Padding="16,12">

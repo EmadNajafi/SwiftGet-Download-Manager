@@ -45,6 +45,19 @@ public static class Categories
         return All.FirstOrDefault(c => c.Extensions.Contains(ext))?.Key ?? "Other";
     }
 
-    public static string FolderFor(AppSettings settings, string key) =>
-        settings.UseCategoryFolders ? Path.Combine(settings.DefaultFolder, key) : settings.DefaultFolder;
+    public static string FolderFor(AppSettings settings, string key)
+    {
+        if (settings.CategoryFolders?.TryGetValue(key, out var remembered) == true && !string.IsNullOrWhiteSpace(remembered))
+            return remembered;
+        return settings.UseCategoryFolders ? Path.Combine(settings.DefaultFolder, key) : settings.DefaultFolder;
+    }
+
+    /// <summary>"D:\Movies\" → "D:\Movies"; null when it isn't a full path.</summary>
+    public static string? CleanFolder(string? folder)
+    {
+        var f = folder?.Trim().Trim('"') ?? "";
+        if (f.Length == 0 || !Path.IsPathFullyQualified(f)) return null;
+        try { f = Path.GetFullPath(f); } catch { return null; }
+        return f.Length > 3 ? f.TrimEnd('\\', '/') : f;   // keep "D:\"
+    }
 }

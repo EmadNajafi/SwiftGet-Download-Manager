@@ -563,11 +563,52 @@ public sealed class DownloadManager
 
     public void ApplySettings(AppSettings settings)
     {
+        // the Settings window works on a copy made when it opened; keep folders remembered since then
+        if (!ReferenceEquals(settings, Settings))
+        {
+            settings.RecentFolders = Settings.RecentFolders;
+            settings.CategoryFolders = Settings.CategoryFolders;
+        }
         Settings = settings;
         Limiter.BytesPerSecond = settings.SpeedLimitKBps * 1024L;
         Http.Configure(settings);
         Storage.Save(SettingsFile, settings);
         Pump();
+    }
+
+    // ------------------------------------------------------------------ remembered folders
+
+    const int MaxRecentFolders = 10;
+
+    /// <summary>Folders for the "Save to" list: recently used first, then remembered and default folders.</summary>
+    public List<string> SaveFolderChoices()
+    {
+        var list = new List<string>();
+        foreach (var f in (Settings.RecentFolders ?? new()).Concat((Settings.CategoryFolders ?? new()).Values).Append(Settings.DefaultFolder))
+            if (Categories.CleanFolder(f) is { } c && !list.Contains(c, StringComparer.OrdinalIgnoreCase)) list.Add(c);
+        return list;
+    }
+
+    /// <summary>
+    /// Called when the user starts a download from a dialog. Records the folder for the "Save to" list and,
+    /// when asked, remembers it for this kind of file (or forgets a remembered one).
+    /// </summary>
+    public void RememberFolder(string folder, string? category = null, bool? alwaysForCategory = null)
+    {
+        var f = Categories.CleanFolder(folder);
+        if (f == null) return;
+        var recent = Settings.RecentFolders ??= new();
+        recent.RemoveAll(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase));
+        recent.Insert(0, f);
+        if (recent.Count > MaxRecentFolders) recent.RemoveRange(MaxRecentFolders, recent.Count - MaxRecentFolders);
+
+        if (category != null && alwaysForCategory != null)
+        {
+            var map = Settings.CategoryFolders ??= new();
+            if (alwaysForCategory == true) map[category] = f;
+            else map.Remove(category);   // unticked: back to the default folder
+        }
+        try { Storage.Save(SettingsFile, Settings); } catch { }
     }
 
     /// <summary>Call after a queue's settings change (parallel limit, etc.).</summary>

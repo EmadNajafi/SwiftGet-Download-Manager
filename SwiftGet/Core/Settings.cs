@@ -19,6 +19,10 @@ public sealed class AppSettings
     public string DefaultFolder { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "SwiftGet");
     public bool UseCategoryFolders { get; set; } = true;
+    /// <summary>Folders the user saved to, most recent first (offered in the "Save to" list).</summary>
+    public List<string> RecentFolders { get; set; } = new();
+    /// <summary>"Remember this folder for Video files" etc.: category key → folder. Overrides <see cref="DefaultFolder"/>.</summary>
+    public Dictionary<string, string> CategoryFolders { get; set; } = new();
     public int Connections { get; set; } = 8;
     public int MaxConcurrent { get; set; } = 3;
     public int MaxRetries { get; set; } = 5;

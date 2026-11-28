@@ -31,6 +31,7 @@ public partial class VideoWindow : Window
         TitleText.Text = string.IsNullOrWhiteSpace(title) ? url : title;
         QueueBox.ItemsSource = _m.Queues;
         QueueBox.SelectedItem = _m.MainQueue;
+        FolderBox.ItemsSource = _m.SaveFolderChoices();
         FolderBox.Text = Categories.FolderFor(_m.Settings, "Video");
         Loaded += async (_, _) => await BeginAsync();
         Closed += (_, _) => _cts.Cancel();
@@ -162,6 +163,7 @@ public partial class VideoWindow : Window
             TotalSize = c.Size > 0 ? c.Size : -1,
             ResumeSupported = true,
         };
+        _m.RememberFolder(folder);
         if (startNow)
         {
             _m.Add(item);

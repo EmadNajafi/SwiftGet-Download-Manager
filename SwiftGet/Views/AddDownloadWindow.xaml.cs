@@ -29,6 +29,7 @@ public partial class AddDownloadWindow : Window
         _userAgent = userAgent;
         _nameHint = string.IsNullOrWhiteSpace(fileName) ? null : Format.SanitizeFileName(fileName);
 
+        FolderBox.ItemsSource = _m.SaveFolderChoices();
         CategoryBox.ItemsSource = Categories.All;
         QueueBox.ItemsSource = _m.Queues;
         QueueBox.SelectedItem = _m.MainQueue;
@@ -146,7 +147,10 @@ public partial class AddDownloadWindow : Window
     void UpdateAutoFolder()
     {
         if (CategoryBox.SelectedItem is not CategoryInfo c) return;
-        if (FolderBox.Text.Length > 0 && FolderBox.Text != _autoFolder) return;
+        // "Remember this folder for Video files", ticked when Video files already have a remembered folder
+        RememberBox.Content = Loc.F("RememberFolderFor", c.Title);
+        RememberBox.IsChecked = _m.Settings.CategoryFolders?.ContainsKey(c.Key) == true;
+        if (FolderBox.Text.Length > 0 && FolderBox.Text != _autoFolder) return;   // the user chose a folder
         _autoFolder = Categories.FolderFor(_m.Settings, c.Key);
         FolderBox.Text = _autoFolder;
     }
@@ -192,6 +196,7 @@ public partial class AddDownloadWindow : Window
             ResumeSupported = _resume,
         };
         if (url == _probedUrl) item.TotalSize = _size;
+        _m.RememberFolder(folder, item.Category, RememberBox.IsChecked == true);
 
         if (startNow)
         {

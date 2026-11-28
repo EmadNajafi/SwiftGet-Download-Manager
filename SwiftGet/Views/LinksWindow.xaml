@@ -54,8 +54,8 @@
                             Margin="8,0,0,0" Click="Browse_Click" ToolTip="{l:Tr Browse}">
                         <TextBlock Style="{StaticResource Glyph}" Text="&#xE838;" FontSize="14"/>
                     </Button>
-                    <TextBox x:Name="FolderBox" Height="36" VerticalContentAlignment="Center" FlowDirection="LeftToRight"
-                             ToolTip="{l:Tr LinksFolderHint}"/>
+                    <ComboBox x:Name="FolderBox" Height="36" IsEditable="True" IsTextSearchEnabled="False"
+                              VerticalContentAlignment="Center" FlowDirection="LeftToRight" ToolTip="{l:Tr LinksFolderHint}"/>
                 </DockPanel>
                 <StackPanel Grid.Column="2">
                     <TextBlock Text="{l:Tr FieldQueue}" Style="{StaticResource FieldLabel}" Margin="0,0,0,6"/>

@@ -30,7 +30,7 @@ public partial class LinksWindow : Window
     readonly DownloadManager _m;
     readonly List<Row> _rows;
     string? _category;
-    bool _folderEdited;
+    string _initialFolder = "";
 
     public LinksWindow(DownloadManager manager, IEnumerable<LinkCandidate> links, string title, string? subtitle = null)
     {
@@ -56,9 +56,10 @@ public partial class LinksWindow : Window
         BuildChips();
         QueueBox.ItemsSource = _m.Queues;
         QueueBox.SelectedItem = _m.MainQueue;
+        // untouched, each file goes to its category folder; a folder typed or picked here is used for all
+        FolderBox.ItemsSource = _m.SaveFolderChoices();
         FolderBox.Text = _m.Settings.DefaultFolder;
-        FolderBox.TextChanged += (_, _) => _folderEdited = true;
-        _folderEdited = false;
+        _initialFolder = FolderBox.Text;
         Refresh();
     }
 
@@ -124,7 +125,7 @@ public partial class LinksWindow : Window
     {
         var dlg = new OpenFolderDialog { Title = Loc.T("FolderPickerTitle") };
         if (Directory.Exists(FolderBox.Text)) dlg.InitialDirectory = FolderBox.Text;
-        if (dlg.ShowDialog(this) == true) { FolderBox.Text = dlg.FolderName; _folderEdited = true; }
+        if (dlg.ShowDialog(this) == true) FolderBox.Text = dlg.FolderName;
     }
 
     void Start_Click(object sender, RoutedEventArgs e) => Submit(start: true);
@@ -135,11 +136,18 @@ public partial class LinksWindow : Window
         var chosen = _rows.Where(r => r.Selected).ToList();
         if (chosen.Count == 0) return;
         var queue = QueueBox.SelectedItem as DownloadQueue ?? _m.MainQueue;
+        var folder = FolderBox.Text.Trim();
+        bool folderEdited = !string.Equals(folder, _initialFolder.Trim(), StringComparison.OrdinalIgnoreCase);
+        if (folderEdited)
+        {
+            if (Categories.CleanFolder(folder) == null) { Dialogs.Info(this, Loc.T("ErrNoFolder"), warning: true); return; }
+            _m.RememberFolder(folder);
+        }
         foreach (var r in chosen)
         {
             var item = _m.CreateItem(r.Url, r.FileName, r.Link.Referrer, r.Link.Cookies);
             item.AutoFileName = r.Link.FileName == null;   // a better name may come from the server
-            if (_folderEdited) item.SaveFolder = FolderBox.Text.Trim();
+            if (folderEdited) item.SaveFolder = folder;
             item.QueueId = queue.Id;
             item.Status = DownloadStatus.Queued;
             _m.Add(item);
