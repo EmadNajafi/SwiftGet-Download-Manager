@@ -427,7 +427,10 @@ public sealed class DownloadEngine
     /// <summary>The server's refusal, with its status code and how long it asked us to wait (Retry-After).</summary>
     static HttpRequestException ServerError(HttpResponseMessage resp)
     {
-        var ex = new HttpRequestException(Loc.F("ErrServer", (int)resp.StatusCode, resp.ReasonPhrase), null, resp.StatusCode);
+        var message = Loc.F("ErrServer", (int)resp.StatusCode, resp.ReasonPhrase);
+        // refused: usually a link that expired or needs the user signed in on the site
+        if ((int)resp.StatusCode is 401 or 403 or 410) message += " " + Loc.T("ErrLinkExpired");
+        var ex = new HttpRequestException(message, null, resp.StatusCode);
         var retry = resp.Headers.RetryAfter;
         TimeSpan? wait = retry?.Delta ?? (retry?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
         if (wait is { } w && w > TimeSpan.Zero) ex.Data["RetryAfter"] = w;

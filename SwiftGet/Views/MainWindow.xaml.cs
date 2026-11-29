@@ -519,6 +519,19 @@ public partial class MainWindow : Window
             return;
         }
 
+        // the same file is already in the list but failed (its link expired): give it this new link
+        if (_m.FindRenewable(r.Url, r.FileName) is { } old)
+        {
+            _ = RenewAsync(new List<(DownloadItem, string, string?, string?)> { (old, r.Url, r.Referrer, r.Cookies) },
+                failed => AddFromBrowser(r));
+            return;
+        }
+
+        AddFromBrowser(r);
+    }
+
+    void AddFromBrowser(BridgeRequest r)
+    {
         if (_m.Settings.ShowDialogForBrowser)
         {
             var w = new AddDownloadWindow(_m, r.Url, r.Referrer, r.Cookies, r.UserAgent, r.FileName) { Topmost = true };
@@ -544,10 +557,44 @@ public partial class MainWindow : Window
     /// <summary>"Download all links with SwiftGet" from the browser.</summary>
     public void HandleBrowserLinks(BridgeLinks r)
     {
-        var links = r.Items.Select(i => new LinkCandidate(i.Url, r.Referrer, i.Cookies, string.IsNullOrWhiteSpace(i.FileName) ? null : i.FileName));
-        var w = new LinksWindow(_m, links, Loc.T("LinksFromPage"), r.Title) { Topmost = true };
-        w.Show();
-        w.Activate();
+        // links for files already in the list whose old links expired: renew those, offer the rest
+        var renew = new List<(DownloadItem, string, string?, string?)>();
+        var rest = new List<BridgeLink>();
+        var taken = new HashSet<Guid>();
+        foreach (var link in r.Items)
+        {
+            if (_m.FindRenewable(link.Url, link.FileName) is { } old && taken.Add(old.Id))
+                renew.Add((old, link.Url, r.Referrer, link.Cookies));
+            else
+                rest.Add(link);
+        }
+
+        void ShowLinks(IEnumerable<BridgeLink> items)
+        {
+            var list = items.ToList();
+            if (list.Count == 0) return;
+            var links = list.Select(i => new LinkCandidate(i.Url, r.Referrer, i.Cookies, string.IsNullOrWhiteSpace(i.FileName) ? null : i.FileName));
+            var w = new LinksWindow(_m, links, Loc.T("LinksFromPage"), r.Title) { Topmost = true };
+            w.Show();
+            w.Activate();
+        }
+
+        ShowLinks(rest);
+        if (renew.Count == 0) return;
+        // links that turn out to be different files (other size) are offered in a second list
+        _ = RenewAsync(renew, failed => ShowLinks(failed.Select(f => r.Items.First(i => i.Url == f))));
+    }
+
+    /// <summary>Renews links and tells the user; <paramref name="onFailed"/> gets the links that couldn't be used.</summary>
+    async Task RenewAsync(List<(DownloadItem Item, string Url, string? Referrer, string? Cookies)> links, Action<List<string>> onFailed)
+    {
+        var (renewed, failed) = await _m.RenewLinksAsync(links);
+        if (renewed > 0)
+            ShowBalloon(Loc.T("RenewTitle"), renewed == 1
+                ? Loc.F("RenewOne", links.First(l => !failed.Any(f => f.Item == l.Item)).Item.FileName)
+                : Loc.F("RenewMany", renewed));
+        var failedUrls = failed.Select(f => links.First(l => l.Item == f.Item).Url).ToList();
+        if (failedUrls.Count > 0) onFailed(failedUrls);
     }
 
     void OnItemCompleted(DownloadItem item)

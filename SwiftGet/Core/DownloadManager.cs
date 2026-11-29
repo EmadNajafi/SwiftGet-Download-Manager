@@ -359,7 +359,7 @@ public sealed class DownloadManager
     /// Gives a download a new address (e.g. when the old link expired) and continues from where it stopped.
     /// Returns an error message, or null on success.
     /// </summary>
-    public async Task<string?> RefreshAddressAsync(DownloadItem item, string url, string? referrer = null, string? cookies = null)
+    public async Task<string?> RefreshAddressAsync(DownloadItem item, string url, string? referrer = null, string? cookies = null, bool start = true)
     {
         try
         {
@@ -375,15 +375,80 @@ public sealed class DownloadManager
             item.Url = url;
             if (referrer != null) item.Referrer = referrer;
             if (cookies != null) item.Cookies = cookies;
+            item.ErrorMessage = null;
             if (item.Status == DownloadStatus.Error) item.Status = DownloadStatus.Paused;
             Save();
-            if (wasRunning || item.Status != DownloadStatus.Completed) Start(item);
+            if (start && (wasRunning || item.Status != DownloadStatus.Completed)) Start(item);
             return null;
         }
         catch (Exception ex)
         {
             return ex.Message;
         }
+    }
+
+    // ------------------------------------------------------------------ renewing expired links
+
+    /// <summary>
+    /// A link sent again from the browser for a file that is already in the list and not finished
+    /// (typically after its old link expired: "403 Forbidden"). Matched by file name; the size check in
+    /// <see cref="RefreshAddressAsync"/> makes sure it really is the same file.
+    /// </summary>
+    public DownloadItem? FindRenewable(string url, string? fileName)
+    {
+        var name = NameKey(fileName) ?? NameKey(Format.FileNameFromUrl(url));
+        if (name == null) return null;
+        var matches = Items.Where(i =>
+                i.Status is DownloadStatus.Error or DownloadStatus.Paused or DownloadStatus.Queued &&
+                !_engines.ContainsKey(i.Id) && !i.IsSiteVideo && i.TotalSize > 0 &&
+                !string.Equals(i.Url, url, StringComparison.Ordinal) &&
+                (NameKey(i.FileName) == name || NameKey(Format.FileNameFromUrl(i.Url)) == name))
+            .ToList();
+        // several unfinished files with the same name: prefer the failed one, otherwise don't guess
+        if (matches.Count > 1) matches = matches.Where(i => i.Status == DownloadStatus.Error).ToList();
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
+    static string? NameKey(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        name = name.Trim().ToLowerInvariant();
+        return Path.HasExtension(name) && Path.GetFileNameWithoutExtension(name).Length > 0 ? name : null;
+    }
+
+    /// <summary>
+    /// Gives files their new links. Files in a queue go back in line (and their queue starts);
+    /// other files continue right away. Returns the links that couldn't be used (e.g. a different size).
+    /// </summary>
+    public async Task<(int Renewed, List<(DownloadItem Item, string Error)> Failed)> RenewLinksAsync(
+        IEnumerable<(DownloadItem Item, string Url, string? Referrer, string? Cookies)> links)
+    {
+        int renewed = 0;
+        var failed = new List<(DownloadItem, string)>();
+        var queues = new HashSet<DownloadQueue>();
+        foreach (var (item, url, referrer, cookies) in links)
+        {
+            var error = await RefreshAddressAsync(item, url, referrer, string.IsNullOrEmpty(cookies) ? null : cookies, start: false);
+            if (error != null)
+            {
+                failed.Add((item, error));
+                continue;
+            }
+            renewed++;
+            if (FindQueue(item.QueueId) is { } q)
+            {
+                item.Status = DownloadStatus.Queued;
+                queues.Add(q);
+            }
+            else Start(item);
+        }
+        Save();
+        foreach (var q in queues)
+        {
+            if (q.IsRunning) Pump();
+            else StartQueue(q);
+        }
+        return (renewed, failed);
     }
 
     // ------------------------------------------------------------------ synchronization queues
