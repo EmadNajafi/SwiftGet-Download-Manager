@@ -9,7 +9,7 @@ using SwiftGet.Models;
 namespace SwiftGet.Views;
 
 /// <summary>A link offered for download (from a page, a list file, a batch pattern or the site grabber).</summary>
-public sealed record LinkCandidate(string Url, string? Referrer = null, string? Cookies = null, string? FileName = null);
+public sealed record LinkCandidate(string Url, string? Referrer = null, string? Cookies = null, string? FileName = null, string? UserAgent = null);
 
 /// <summary>Pick which of many links to download.</summary>
 public partial class LinksWindow : Window
@@ -130,6 +130,8 @@ public partial class LinksWindow : Window
 
     void Start_Click(object sender, RoutedEventArgs e) => Submit(start: true);
     void Later_Click(object sender, RoutedEventArgs e) => Submit(start: false);
+    // IsCancel alone only closes windows opened with ShowDialog
+    void Cancel_Click(object sender, RoutedEventArgs e) => Close();
 
     void Submit(bool start)
     {
@@ -143,15 +145,17 @@ public partial class LinksWindow : Window
             if (Categories.CleanFolder(folder) == null) { Dialogs.Info(this, Loc.T("ErrNoFolder"), warning: true); return; }
             _m.RememberFolder(folder);
         }
+        var items = new List<DownloadItem>();
         foreach (var r in chosen)
         {
-            var item = _m.CreateItem(r.Url, r.FileName, r.Link.Referrer, r.Link.Cookies);
+            var item = _m.CreateItem(r.Url, r.FileName, r.Link.Referrer, r.Link.Cookies, r.Link.UserAgent);
             item.AutoFileName = r.Link.FileName == null;   // a better name may come from the server
             if (folderEdited) item.SaveFolder = folder;
             item.QueueId = queue.Id;
             item.Status = DownloadStatus.Queued;
-            _m.Add(item);
+            items.Add(item);
         }
+        _m.Add(items);
         // "Start" runs the queue; with many files that respects the queue's parallel limit
         if (start) _m.StartQueue(queue);
         Close();

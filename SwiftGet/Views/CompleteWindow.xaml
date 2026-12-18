@@ -17,18 +17,46 @@
                            HorizontalAlignment="Center"/>
             </Border>
             <StackPanel Grid.Column="1" Margin="14,2,0,0">
-                <TextBlock Text="{l:Tr NotifyComplete}" Style="{StaticResource H2}"/>
+                <TextBlock x:Name="HeaderText" Text="{l:Tr NotifyComplete}" Style="{StaticResource H2}"/>
+                <StackPanel x:Name="SingleInfo">
                 <TextBlock Text="{Binding FileName, Mode=OneWay}" Margin="0,4,0,0" FontWeight="SemiBold"
                            TextTrimming="CharacterEllipsis" ToolTip="{Binding FullPath, Mode=OneWay}"/>
                 <TextBlock Text="{Binding SizeText, Mode=OneWay}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
                 <TextBlock Text="{Binding SaveFolder, Mode=OneWay}" Style="{StaticResource Caption}" Margin="0,2,0,0"
                            TextTrimming="CharacterEllipsis" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
+                </StackPanel>
             </StackPanel>
         </Grid>
+        <Border x:Name="ListBorder" Margin="0,16,0,0" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="8"
+                Background="{DynamicResource Surface}" Visibility="Collapsed">
+            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                <ItemsControl x:Name="List" Margin="12,6,6,6" IsTabStop="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel Margin="0,3" ToolTip="{Binding FullPath, Mode=OneWay}">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Click="RowFolder_Click"
+                                        ToolTip="{l:Tr OpenFolder}" AutomationProperties.Name="{l:Tr OpenFolder}">
+                                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE838;" FontSize="14"/>
+                                </Button>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Click="RowOpen_Click"
+                                        ToolTip="{l:Tr MenuOpenFile}" AutomationProperties.Name="{l:Tr MenuOpenFile}">
+                                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE8E5;" FontSize="14"/>
+                                </Button>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding FileName, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                               FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="{Binding SizeText, Mode=OneWay}" Style="{StaticResource Caption}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Border>
         <DockPanel Margin="0,20,0,0" LastChildFill="False">
-            <Button DockPanel.Dock="Right" Style="{StaticResource AccentButton}" IsDefault="True" Click="Open_Click"
+            <Button x:Name="OpenButton" DockPanel.Dock="Right" Style="{StaticResource AccentButton}" IsDefault="True" Click="Open_Click"
                     Content="{l:Tr Open}"/>
-            <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="Folder_Click"
+            <Button x:Name="FolderButton" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="Folder_Click"
                     Content="{l:Tr OpenFolder}"/>
             <Button DockPanel.Dock="Left" Style="{StaticResource SecondaryButton}" IsCancel="True" Click="Close_Click"
                     Content="{l:Tr Close}"/>

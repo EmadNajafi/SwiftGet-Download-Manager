@@ -24,8 +24,7 @@ public static class Http
         var handler = new SocketsHttpHandler
         {
             UseCookies = false,
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 20,
+            AllowAutoRedirect = false,   // see RedirectHandler
             MaxConnectionsPerServer = 64,
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = TimeSpan.FromSeconds(20),
@@ -47,7 +46,49 @@ public static class Http
                 break;
             // "System": SocketsHttpHandler uses the Windows proxy settings by default
         }
-        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        return new HttpClient(new RedirectHandler { InnerHandler = handler }) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    /// <summary>
+    /// Follows redirects like a browser does: cookies stay with their own site (the built-in handling would send
+    /// them to any site it is redirected to), and https → http is allowed.
+    /// </summary>
+    sealed class RedirectHandler : DelegatingHandler
+    {
+        const int MaxRedirects = 20;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            for (int i = 0; ; i++)
+            {
+                var resp = await base.SendAsync(req, ct);
+                if ((int)resp.StatusCode is not (301 or 302 or 303 or 307 or 308) || resp.Headers.Location is not { } location || i >= MaxRedirects)
+                    return resp;
+                var from = req.RequestUri!;
+                var to = location.IsAbsoluteUri ? location : new Uri(from, location);
+                if (to.Scheme != "http" && to.Scheme != "https") return resp;
+                resp.Dispose();
+                req.Headers.Authorization = null;   // a login used for this address; the next one is asked for its own
+                if (!SameSite(from, to) || (from.Scheme == "https" && to.Scheme == "http")) req.Headers.Remove("Cookie");
+                req.RequestUri = to;
+            }
+        }
+    }
+
+    /// <summary>True for hosts of one site, e.g. www.example.com and dl.example.com.</summary>
+    public static bool SameSite(Uri a, Uri b)
+    {
+        if (string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)) return true;
+        if (a.HostNameType != UriHostNameType.Dns || b.HostNameType != UriHostNameType.Dns) return false;
+        return string.Equals(Site(a.Host), Site(b.Host), StringComparison.OrdinalIgnoreCase);
+
+        static string Site(string host)
+        {
+            var p = host.Split('.');
+            // "example.co.uk", "example.ac.ir": the last two labels are only the country's suffix
+            bool country = p.Length > 2 && p[^1].Length == 2 && p[^2].ToLowerInvariant() is "co" or "com" or "ac" or "org" or "net" or "gov" or "edu" or "id" or "sch";
+            return string.Join('.', p.TakeLast(country ? 3 : 2));
+        }
     }
 
     /// <summary>The saved login for a URL, from Options → Connection → Site logins, or from user:pass@ in the URL.</summary>

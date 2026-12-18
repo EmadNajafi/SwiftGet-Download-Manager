@@ -137,6 +137,8 @@ public partial class VideoWindow : Window
 
     void Start_Click(object sender, RoutedEventArgs e) => Submit(startNow: true);
     void Later_Click(object sender, RoutedEventArgs e) => Submit(startNow: false);
+    // IsCancel alone only closes windows opened with ShowDialog
+    void Cancel_Click(object sender, RoutedEventArgs e) => Close();
 
     void Submit(bool startNow)
     {

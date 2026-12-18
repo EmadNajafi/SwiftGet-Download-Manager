@@ -56,9 +56,31 @@ public static class Format
         if (clean.Length > 200)
         {
             var ext = Path.GetExtension(clean);
+            if (ext.Length > 20) ext = "";   // a dot in a long code, not a file type
             clean = clean[..(200 - ext.Length)] + ext;
         }
         return string.IsNullOrWhiteSpace(clean) ? "download" : clean;
+    }
+
+    /// <summary>
+    /// File name from a Content-Disposition header. Many servers send Persian (or other) names as plain UTF-8 or
+    /// %-escaped, which the header parser returns as "ÙÛŒÙ„Ù…" or "%D9%81…".
+    /// </summary>
+    public static string? HeaderFileName(string? name)
+    {
+        name = name?.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        if (name.Any(c => c > 0x7F) && name.All(c => c <= 0xFF))
+        {
+            try { name = new System.Text.UTF8Encoding(false, true).GetString(System.Text.Encoding.Latin1.GetBytes(name)); }
+            catch (ArgumentException) { }   // really Latin-1
+        }
+        else if (name.Contains('%'))
+        {
+            var plain = Uri.UnescapeDataString(name);
+            if (plain.Any(c => c > 0x7F)) name = plain;
+        }
+        return name;
     }
 
     /// <summary>Returns path, or "name (1).ext", "name (2).ext"... if it already exists.</summary>

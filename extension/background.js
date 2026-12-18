@@ -165,12 +165,17 @@ async function sendAllLinks(tab, frameId) {
   const links = (res?.links || []).filter((l) => !seen.has(l.href) && seen.add(l.href));
   if (!links.length) return false;
 
-  // cookies per site, so links that need a login still work
-  const cookiesByHost = {};
-  for (const host of [...new Set(links.map((l) => hostOf(l.href)))].slice(0, 30)) {
+  // the cookies the browser itself would send with each link, so links that need a login still work
+  // (asked once per folder of a site: cookies can be limited to a host and a path)
+  const folderOf = (u) => u.split(/[?#]/)[0].replace(/[^/]*$/, "");
+  const cookiesByFolder = {};
+  for (const l of links) {
+    const folder = folderOf(l.href);
+    if (folder in cookiesByFolder || Object.keys(cookiesByFolder).length >= 300) continue;
+    cookiesByFolder[folder] = "";
     try {
-      const list = await chrome.cookies.getAll({ domain: host });
-      cookiesByHost[host] = list.map((c) => `${c.name}=${c.value}`).join("; ");
+      const list = await chrome.cookies.getAll({ url: l.href });
+      cookiesByFolder[folder] = list.map((c) => `${c.name}=${c.value}`).join("; ");
     } catch (_) {}
   }
   try {
@@ -178,15 +183,16 @@ async function sendAllLinks(tab, frameId) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        items: links.slice(0, 5000).map((l) => ({ url: l.href, cookies: cookiesByHost[hostOf(l.href)] || "", fileName: "" })),
+        items: links.slice(0, 5000).map((l) => ({ url: l.href, cookies: cookiesByFolder[folderOf(l.href)] || "", fileName: "" })),
         referrer: tab.url, userAgent: navigator.userAgent, title: res.title || tab.title || "",
       }),
-    }, 5000);
+    }, 15000);
     return r.ok;
   } catch (_) {
     return false;
   }
 }
+
 // ---------------------------------------------------------------- catching browser downloads
 
 chrome.downloads.onCreated.addListener(async (item) => {

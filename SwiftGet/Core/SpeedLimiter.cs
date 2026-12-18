@@ -13,6 +13,13 @@ public sealed class SpeedLimiter
 
     public async ValueTask ConsumeAsync(int bytes, CancellationToken ct)
     {
+        // the bucket holds at least 64 KB; bigger blocks (parts of a video stream) are taken in steps
+        for (int left = bytes; left > 0; left -= 64 * 1024)
+            await ConsumeBlockAsync(Math.Min(left, 64 * 1024), ct);
+    }
+
+    async ValueTask ConsumeBlockAsync(int bytes, CancellationToken ct)
+    {
         while (true)
         {
             var limit = BytesPerSecond;

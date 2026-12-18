@@ -30,10 +30,10 @@
 - **Refresh download address**: when a link expires, paste a new one (or click it again in the browser) and the download continues where it stopped.
 - **Batch download**: `file[001-100].zip`, `part[a-f].rar` or `file*.zip` with a range.
 - **Site grabber**: explore a website and collect the files it links to.
-- **Clipboard monitor**: copy a link to a file and SwiftGet offers to download it.
+- **Clipboard monitor**: copy a link to a file and a small notice in the corner offers to download it (it can be turned off).
 
 **Organizing**
-- **Queues and scheduler**: as many queues as you like, each with its own start time (once or daily), stop time, parallel downloads and file order. When a queue finishes SwiftGet can exit, sleep, hibernate or shut down the PC (with a cancellable countdown).
+- **Queues and scheduler**: as many queues as you like, each with its own start time (once or daily), stop time, parallel downloads and file order. One summary is shown when the whole queue is done. When a queue finishes SwiftGet can exit, sleep, hibernate or shut down the PC (with a cancellable countdown).
 - **Synchronization queues**: check finished files for changes on the server and download them again.
 - **Automatic categories**, category tree, search, sortable table, import and export of the download list.
 

@@ -97,7 +97,7 @@ public partial class QueuesWindow : Window
         StartTimeBox.Text = q.StartTime;
         OnceRadio.IsChecked = q.StartMode == QueueStartMode.Once;
         DailyRadio.IsChecked = q.StartMode == QueueStartMode.Daily;
-        OnceDate.SelectedDate = q.OnceDate < DateTime.Today ? DateTime.Today : q.OnceDate;
+        OnceDate.SelectedDate = q.StartMode != QueueStartMode.Once && q.OnceDate < DateTime.Today ? DateTime.Today : q.OnceDate;   // a past date stays past, or it would run again
         for (int d = 0; d < 7; d++) _days[d].IsChecked = q.Days.Length == 7 && q.Days[d];
         StopEnabledBox.IsChecked = q.StopEnabled;
         StopTimeBox.Text = q.StopTime;
@@ -115,6 +115,7 @@ public partial class QueuesWindow : Window
     void SaveEditor()
     {
         if (_current is not { } q || _loading) return;
+        var schedule = Schedule(q);
         if (!q.IsMain && !string.IsNullOrWhiteSpace(NameBox.Text)) q.Name = NameBox.Text.Trim();
         q.StartOnLaunch = StartOnLaunchBox.IsChecked == true;
         q.StartEnabled = StartEnabledBox.IsChecked == true;
@@ -129,9 +130,12 @@ public partial class QueuesWindow : Window
         q.SyncEnabled = SyncBox.IsChecked == true;
         if (SyncHoursBox.SelectedItem is Choice<int> h) q.SyncIntervalHours = h.Value;
         // a changed schedule should fire again today
-        q.LastStartFire = q.LastStopFire = null;
+        if (Schedule(q) != schedule) q.LastStartFire = q.LastStopFire = null;
         _m.QueueSettingsChanged();
     }
+
+    static string Schedule(DownloadQueue q) =>
+        $"{q.StartEnabled}|{q.StartTime}|{q.StartMode}|{q.OnceDate:d}|{string.Join(",", q.Days)}|{q.StopEnabled}|{q.StopTime}";
 
     void Editor_Changed(object sender, RoutedEventArgs e)
     {

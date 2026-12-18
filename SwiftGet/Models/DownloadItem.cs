@@ -134,7 +134,9 @@ public sealed class DownloadItem : INotifyPropertyChanged
 
     [JsonIgnore] public object SyncRoot { get; } = new();
     [JsonIgnore] public string FullPath => Path.Combine(SaveFolder, FileName);
-    [JsonIgnore] public string TempPath => FullPath + ".swg";
+    /// <summary>Keeps unfinished files with the same name apart ("video.mp4.1a2b3c4d.swg"); null for downloads begun by older versions.</summary>
+    public string? TempTag { get; set; }
+    [JsonIgnore] public string TempPath => FullPath + (TempTag == null ? "" : "." + TempTag) + ".swg";
     [JsonIgnore] public bool IsRunning => Status is DownloadStatus.Connecting or DownloadStatus.Downloading;
     [JsonIgnore] public double Speed { get; private set; }
 

@@ -40,7 +40,7 @@ public sealed partial class SiteGrabber
                 if (type != null && !type.Contains("html", StringComparison.OrdinalIgnoreCase)) continue;
                 (html, baseUri) = (text, final);
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { continue; }
             PagesVisited++;
 

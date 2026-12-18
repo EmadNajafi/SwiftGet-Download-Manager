@@ -1,37 +1,61 @@
+using System.Collections.ObjectModel;
 using System.Windows;
+using SwiftGet.Core;
 using SwiftGet.Models;
 
 namespace SwiftGet.Views;
 
-/// <summary>Small window in the corner of the screen when a download finishes.</summary>
+/// <summary>
+/// Small window in the corner of the screen when a download finishes. Downloads that finish while it is
+/// open are added to it as a list instead of opening more windows.
+/// </summary>
 public partial class CompleteWindow : Window
 {
-    readonly DownloadItem _item;
+    readonly ObservableCollection<DownloadItem> _items = new();
 
     public CompleteWindow(DownloadItem item)
     {
         InitializeComponent();
         Icon = AppIcon.ImageSource;
-        _item = item;
+        List.ItemsSource = _items;
+        CornerStack.Attach(this);
+        Add(item);
+    }
+
+    public void Add(DownloadItem item)
+    {
+        _items.Remove(item);      // downloaded again while the window is open
+        _items.Insert(0, item);   // newest first
         DataContext = item;
-        Loaded += (_, _) =>
-        {
-            var area = SystemParameters.WorkArea;
-            Left = area.Right - ActualWidth - 16;
-            Top = area.Bottom - ActualHeight - 16;
-        };
+        if (_items.Count < 2) return;
+        HeaderText.Text = Loc.F("NotifyCompleteMany", _items.Count);
+        SingleInfo.Visibility = OpenButton.Visibility = FolderButton.Visibility = Visibility.Collapsed;
+        ListBorder.Visibility = Visibility.Visible;
+        OpenButton.IsDefault = false;
     }
 
     void Open_Click(object sender, RoutedEventArgs e)
     {
-        Shell.OpenFile(_item.FullPath);
+        Shell.OpenFile(_items[0].FullPath);
         Close();
     }
 
     void Folder_Click(object sender, RoutedEventArgs e)
     {
-        Shell.ShowInFolder(_item.FullPath, _item.SaveFolder);
+        Shell.ShowInFolder(_items[0].FullPath, _items[0].SaveFolder);
         Close();
+    }
+
+    static DownloadItem? ItemOf(object sender) => (sender as FrameworkElement)?.DataContext as DownloadItem;
+
+    void RowOpen_Click(object sender, RoutedEventArgs e)
+    {
+        if (ItemOf(sender) is { } i) Shell.OpenFile(i.FullPath);
+    }
+
+    void RowFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (ItemOf(sender) is { } i) Shell.ShowInFolder(i.FullPath, i.SaveFolder);
     }
 
     void Close_Click(object sender, RoutedEventArgs e) => Close();

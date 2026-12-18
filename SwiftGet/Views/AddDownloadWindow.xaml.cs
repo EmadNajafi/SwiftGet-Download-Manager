@@ -67,6 +67,7 @@ public partial class AddDownloadWindow : Window
 
     async void UrlBox_LostFocus(object sender, RoutedEventArgs e)
     {
+        if (CancelButton.IsMouseOver) return;   // leaving the box to press Cancel: nothing to check
         if (UrlBox.Text.Trim() != _probedUrl) await ProbeAsync();
     }
 
@@ -90,6 +91,8 @@ public partial class AddDownloadWindow : Window
         _probeCts?.Cancel();
         var cts = _probeCts = new CancellationTokenSource();
         _probedUrl = url;
+        _size = -1;
+        _resume = false;
         SetInfo(Loc.T("ProbeChecking"), InfoKind.Busy);
         SizeValue.Text = ResumeValue.Text = TypeValue.Text = "…";
         ResumeGlyph.Text = "";
@@ -166,6 +169,8 @@ public partial class AddDownloadWindow : Window
 
     void Start_Click(object sender, RoutedEventArgs e) => Submit(startNow: true);
     void Later_Click(object sender, RoutedEventArgs e) => Submit(startNow: false);
+    // IsCancel alone only closes windows opened with ShowDialog
+    void Cancel_Click(object sender, RoutedEventArgs e) => Close();
 
     void Submit(bool startNow)
     {
@@ -213,5 +218,5 @@ public partial class AddDownloadWindow : Window
     }
 
     static bool IsValidUrl(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme is "http" or "https" or "ftp";
 }

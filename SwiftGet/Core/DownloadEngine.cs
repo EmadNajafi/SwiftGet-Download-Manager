@@ -25,6 +25,8 @@ public sealed class DownloadEngine
     readonly CancellationTokenSource _cts = new();
 
     public DownloadItem Item => _item;
+    public bool IsStopping => _stopping;
+    volatile bool _stopping;
     public Task RunningTask { get; private set; } = Task.CompletedTask;
     public event Action<DownloadEngine>? Finished;
 
@@ -39,6 +41,7 @@ public sealed class DownloadEngine
 
     public void Stop()
     {
+        _stopping = true;
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
     }
 
@@ -51,7 +54,11 @@ public sealed class DownloadEngine
         cts.CancelAfter(IoTimeout);
         using var req = Http.CreateRequest(url, referrer, cookies, userAgent);
         req.Headers.Range = new RangeHeaderValue(0, null);
-        using var resp = await Http.Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        using var first = await Http.Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        // "range not satisfiable": an empty file, or a server that dislikes ranges; ask for the whole file
+        using var plain = first.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable ? Http.CreateRequest(url, referrer, cookies, userAgent) : null;
+        using var second = plain == null ? null : await Http.Client.SendAsync(plain, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        var resp = second ?? first;
         if (!resp.IsSuccessStatusCode) throw ServerError(resp);
 
         var h = resp.Content.Headers;
@@ -67,8 +74,7 @@ public sealed class DownloadEngine
             size = len;
         }
 
-        string? name = h.ContentDisposition?.FileNameStar ?? h.ContentDisposition?.FileName;
-        name = name?.Trim('"');
+        string? name = h.ContentDisposition?.FileNameStar ?? Format.HeaderFileName(h.ContentDisposition?.FileName);
         if (string.IsNullOrWhiteSpace(name))
             name = Format.FileNameFromUrl((resp.RequestMessage?.RequestUri ?? new Uri(url)).ToString());
 
@@ -127,7 +133,7 @@ public sealed class DownloadEngine
 
             _item.Status = DownloadStatus.Downloading;
             if (segmented) await DownloadSegmentedAsync(ct);
-            else await DownloadSingleAsync(ct);
+            else await DownloadSingleWithRetryAsync(ct);
 
             var got = _item.Downloaded;
             if (_item.TotalSize > 0 && got != _item.TotalSize)
@@ -166,8 +172,12 @@ public sealed class DownloadEngine
         }
         else
         {
-            target = Format.UniquePath(_item.FullPath);
-            File.Move(source, target);
+            while (true)
+            {
+                target = Format.UniquePath(_item.FullPath);
+                try { File.Move(source, target); break; }
+                catch (IOException) when (File.Exists(target) && File.Exists(source)) { }   // another download just took this name
+            }
         }
         _item.FileName = Path.GetFileName(target);
         MarkOfTheWeb(target);
@@ -256,11 +266,31 @@ public sealed class DownloadEngine
 
         lock (_item.SyncRoot) _item.Segments = list;
 
+        _item.TempTag ??= _item.Id.ToString("N")[..8];
         using var fs = new FileStream(_item.TempPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
         if (segmented) fs.SetLength(size);
     }
 
     // ------------------------------------------------------------------ single connection
+
+    /// <summary>Without resume support a broken connection means starting over; do that a few times before giving up.</summary>
+    async Task DownloadSingleWithRetryAsync(CancellationToken ct)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await DownloadSingleAsync(ct);
+                if (_item.TotalSize > 0 && _item.Downloaded != _item.TotalSize) throw new IOException(Loc.T("ErrClosedEarly"));
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (IsTransient(ex) && attempt <= _settings.MaxRetries)
+            {
+                await Task.Delay(RetryDelay(attempt, ex), ct);
+            }
+        }
+    }
 
     async Task DownloadSingleAsync(CancellationToken ct)
     {
@@ -313,14 +343,15 @@ public sealed class DownloadEngine
             ct.ThrowIfCancellationRequested();
             var seg = TakeSegment();
             if (seg == null) return;
-            bool keepGoing;
+            bool keepGoing = true;
             try
             {
                 keepGoing = await RunSegmentWithRetryAsync(seg, ct);
             }
             finally
             {
-                lock (_item.SyncRoot) seg.Active = false;
+                // a part that was given up may already belong to another connection
+                if (keepGoing) lock (_item.SyncRoot) seg.Active = false;
             }
             // the server refused this extra connection; the remaining ones take over its part
             if (!keepGoing) return;
@@ -355,8 +386,16 @@ public sealed class DownloadEngine
     async Task<bool> RunSegmentWithRetryAsync(Segment seg, CancellationToken ct)
     {
         int attempt = 0;
+        long before = 0;
+        // a connection that broke after making progress starts counting again: only failures in a row give up
+        bool Retry(Exception ex)
+        {
+            if (seg.Downloaded > before) attempt = 0;
+            return ++attempt < (IsBusy(ex) ? MaxAttempts : _settings.MaxRetries + 1);
+        }
         while (true)
         {
+            before = seg.Downloaded;
             try
             {
                 await DownloadSegmentAsync(seg, ct);
@@ -366,11 +405,11 @@ public sealed class DownloadEngine
             {
                 throw;
             }
-            catch (Exception ex) when (IsBusy(ex) && OtherConnectionsActive(seg))
+            catch (Exception ex) when (IsBusy(ex) && GiveUpPart(seg))
             {
                 return false;
             }
-            catch (Exception ex) when (++attempt < (IsBusy(ex) ? MaxAttempts : _settings.MaxRetries + 1))
+            catch (Exception ex) when (Retry(ex))
             {
                 await Task.Delay(RetryDelay(attempt, ex), ct);
             }
@@ -476,9 +515,15 @@ public sealed class DownloadEngine
         }
     }
 
-    bool OtherConnectionsActive(Segment seg)
+    /// <summary>Leaves a part to the other connections, if there are any. Checked and done in one step, so the last two can't both leave.</summary>
+    bool GiveUpPart(Segment seg)
     {
-        lock (_item.SyncRoot) return _item.Segments.Any(s => s != seg && s.Active);
+        lock (_item.SyncRoot)
+        {
+            if (!_item.Segments.Any(s => s != seg && s.Active)) return false;
+            seg.Active = false;
+            return true;
+        }
     }
 
     sealed class Both(IDisposable a, IDisposable b) : IDisposable

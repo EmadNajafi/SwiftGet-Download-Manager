@@ -5,6 +5,7 @@
   window.__swiftget = true;
 
   const t = (k, ...a) => chrome.i18n.getMessage(k, a) || k;
+  const reloadText = t("btnReloadPage");
   const MIN_W = 240, MIN_H = 135;
 
   // ---------------------------------------------------------------- link collection
@@ -147,7 +148,9 @@
     e.stopPropagation();
     e.preventDefault();
     const direct = current && /^https?:/i.test(current.currentSrc || "") ? current.currentSrc : null;
-    const res = await chrome.runtime.sendMessage({ type: "pageMedia", direct, page: location.href });
+    let res;
+    // after the extension was updated, pages opened before lose their connection to it until they are reloaded
+    try { res = await chrome.runtime.sendMessage({ type: "pageMedia", direct, page: location.href }); } catch (_) { tip(reloadText); return; }
     if (!res || !res.running) { tip(t("popupStartApp")); return; }
     const list = res.media || [];
     if (!list.length) { tip(t("btnNoMedia")); return; }
@@ -170,7 +173,8 @@
   }
 
   async function send(m) {
-    const ok = await chrome.runtime.sendMessage({ type: "download", url: m.url, referrer: location.href, fileName: m.name, site: !!m.site, title: document.title });
+    let ok;
+    try { ok = await chrome.runtime.sendMessage({ type: "download", url: m.url, referrer: location.href, fileName: m.name, site: !!m.site, title: document.title }); } catch (_) { tip(reloadText); return; }
     tip(t(ok ? "popupSent" : "popupFailed"));
   }
 })();

@@ -321,9 +321,10 @@ public static class Ffmpeg
 
     public static async Task<bool> RunAsync(string exe, string args, CancellationToken ct)
     {
+        Process? p = null;
         try
         {
-            using var p = Process.Start(new ProcessStartInfo(exe, args)
+            p = Process.Start(new ProcessStartInfo(exe, args)
             {
                 CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true,
             })!;
@@ -332,7 +333,12 @@ public static class Ffmpeg
             await p.WaitForExitAsync(ct);
             return p.ExitCode == 0;
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException)
+        {
+            try { p?.Kill(entireProcessTree: true); } catch { }   // paused: don't leave ffmpeg running in the background
+            throw;
+        }
         catch { return false; }
+        finally { p?.Dispose(); }
     }
 }

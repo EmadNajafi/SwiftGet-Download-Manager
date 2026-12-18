@@ -19,7 +19,7 @@ public sealed record BridgeLinks(List<BridgeLink> Items, string? Referrer, strin
 /// </summary>
 public sealed class BrowserBridge : IDisposable
 {
-    const int MaxRequest = 1 << 20;
+    const int MaxRequest = 64 << 20;   // thousands of links, each with its site's cookies
     static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
     readonly TcpListener _listener;
@@ -50,7 +50,13 @@ public sealed class BrowserBridge : IDisposable
         {
             TcpClient client;
             try { client = await _listener.AcceptTcpClientAsync(_cts.Token); }
-            catch { break; }
+            catch when (_cts.IsCancellationRequested) { break; }
+            catch (ObjectDisposedException) { break; }
+            catch
+            {
+                await Task.Delay(200);   // one failed connection must not cut off the browser for good
+                continue;
+            }
             _ = Task.Run(() => HandleAsync(client));
         }
     }
@@ -124,7 +130,7 @@ public sealed class BrowserBridge : IDisposable
                     BridgeRequest? req = null;
                     try { req = JsonSerializer.Deserialize<BridgeRequest>(body, Json); } catch { }
                     if (req == null || !Uri.TryCreate(req.Url, UriKind.Absolute, out var uri) ||
-                        (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                        !(uri.Scheme is "http" or "https" or "ftp"))
                     {
                         await RespondAsync(stream, 400, "Bad Request", "{\"error\":\"invalid url\"}", ct);
                         return;

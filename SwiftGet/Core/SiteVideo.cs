@@ -45,6 +45,8 @@ public static class SiteVideo
         var host = u.Host.ToLowerInvariant();
         if (!Hosts.Any(h => host == h || host.EndsWith("." + h))) return false;
         if (host.EndsWith("googlevideo.com")) return false;
+        var file = u.AbsolutePath[(u.AbsolutePath.LastIndexOf('/') + 1)..];
+        if (Categories.Detect(file) != "Other" || file.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)) return false;   // the file itself
         return u.AbsolutePath.Length > 1;   // the home page itself is not a video
     }
 
@@ -139,7 +141,14 @@ public static class SiteVideo
             var buf = new byte[1 << 16];
             long got = 0;
             int n;
-            while ((n = await net.ReadAsync(buf, ct)) > 0)
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            async Task<int> ReadAsync()
+            {
+                idle.CancelAfter(TimeSpan.FromSeconds(60));
+                try { return await net.ReadAsync(buf, idle.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException(Loc.T("ErrTimeout")); }
+            }
+            while ((n = await ReadAsync()) > 0)
             {
                 await fs.WriteAsync(buf.AsMemory(0, n), ct);
                 got += n;
@@ -398,6 +407,7 @@ public static class SiteVideo
         catch (OperationCanceledException)
         {
             try { p.Kill(entireProcessTree: true); } catch { }
+            if (!ct.IsCancellationRequested) throw new TimeoutException(Loc.T("ErrTimeout"));   // our time limit, not the user
             throw;
         }
         await Task.WhenAll(readOut, readErr);

@@ -136,7 +136,7 @@
                     Content="{l:Tr DownloadLater}" IsEnabled="False"/>
             <ComboBox x:Name="QueueBox" DockPanel.Dock="Right" Width="150" Height="36" Margin="0,0,6,0"
                       DisplayMemberPath="DisplayName" ToolTip="{l:Tr FieldQueue}"/>
-            <Button DockPanel.Dock="Left" Style="{StaticResource SecondaryButton}" IsCancel="True" Content="{l:Tr Cancel}"/>
+            <Button DockPanel.Dock="Left" Style="{StaticResource SecondaryButton}" IsCancel="True" Click="Cancel_Click" Content="{l:Tr Cancel}"/>
         </DockPanel>
     </StackPanel>
 </Window>

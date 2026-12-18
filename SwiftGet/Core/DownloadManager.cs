@@ -15,6 +15,7 @@ public sealed class DownloadManager
 
     readonly Dictionary<Guid, DownloadEngine> _engines = new();
     readonly HashSet<Guid> _userPaused = new();
+    readonly HashSet<Guid> _startAgain = new();
     readonly DispatcherTimer _tick;
     readonly DispatcherTimer _scheduleTimer;
     int _tickCount;
@@ -27,6 +28,8 @@ public sealed class DownloadManager
     public event Action<DownloadItem>? ItemCompleted;
     public event Action<string, string>? Notify;
     public event Action? QueueStateChanged;
+    /// <summary>A queue has nothing left to download: files that completed and files that failed in this run.</summary>
+    public event Action<DownloadQueue, List<DownloadItem>, List<DownloadItem>>? QueueFinished;
     /// <summary>A queue finished and its finish action (shut down, sleep…) should run.</summary>
     public event Action<DownloadQueue, QueueFinishAction>? QueueFinishActionRequested;
     /// <summary>Raised for downloads the user starts by hand, so the UI can show the progress window.</summary>
@@ -80,7 +83,7 @@ public sealed class DownloadManager
         // queues set to start with the app
         System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
-            foreach (var q in Queues.Where(q => q.StartOnLaunch)) StartQueue(q);
+            foreach (var q in Queues.Where(q => q.StartOnLaunch && HasWork(q)).ToList()) StartQueue(q);
         }, DispatcherPriority.ApplicationIdle);
     }
 
@@ -129,18 +132,30 @@ public sealed class DownloadManager
         };
     }
 
-    public void Add(DownloadItem item)
+    public void Add(DownloadItem item) => Add(new[] { item });
+
+    /// <summary>Adds several downloads at once (the list is saved one time, not once per file).</summary>
+    public void Add(IEnumerable<DownloadItem> items)
     {
-        if (item.QueueId != null) item.QueueOrder = NextOrder(item.QueueId.Value);
-        Items.Add(item);
+        foreach (var item in items)
+        {
+            if (item.QueueId != null) item.QueueOrder = NextOrder(item.QueueId.Value);
+            Items.Add(item);
+        }
         Save();
         Pump();
     }
 
     public void Start(DownloadItem item)
     {
-        if (_engines.ContainsKey(item.Id) || item.Status == DownloadStatus.Completed) return;
+        if (item.Status == DownloadStatus.Completed) return;
         _userPaused.Remove(item.Id);
+        if (_engines.TryGetValue(item.Id, out var running))
+        {
+            // paused a moment ago and still stopping: continue as soon as it has
+            if (running.IsStopping) _startAgain.Add(item.Id);
+            return;
+        }
         var engine = new DownloadEngine(item, Settings, Limiter);
         engine.Finished += e => System.Windows.Application.Current.Dispatcher.BeginInvoke(() => OnEngineFinished(e));
         _engines[item.Id] = engine;
@@ -158,17 +173,29 @@ public sealed class DownloadManager
     public void Pause(DownloadItem item)
     {
         _userPaused.Add(item.Id);
+        _startAgain.Remove(item.Id);
         if (_engines.TryGetValue(item.Id, out var e)) e.Stop();
         else if (item.Status == DownloadStatus.Queued) item.Status = DownloadStatus.Paused;
     }
 
+    /// <summary>Stops everything. Running queues stop too; otherwise they would go on with their next file.</summary>
     public void PauseAll()
     {
+        foreach (var q in Queues.Where(q => q.IsRunning).ToList()) StopQueue(q);
+        _startAgain.Clear();
         foreach (var e in _engines.Values.ToList())
         {
             _userPaused.Add(e.Item.Id);
             e.Stop();
         }
+    }
+
+    /// <summary>Continues everything unfinished. Files in a queue continue through their queue, so they still run one after another.</summary>
+    public void ResumeAll()
+    {
+        foreach (var i in Items.Where(i => i.QueueId == null && i.Status is DownloadStatus.Paused or DownloadStatus.Error).ToList())
+            Start(i);
+        foreach (var q in Queues.Where(HasWork).ToList()) StartQueue(q);
     }
 
     public void Remove(DownloadItem item, bool deleteCompletedFile)
@@ -207,6 +234,9 @@ public sealed class DownloadManager
     public void Restart(DownloadItem item)
     {
         if (IsRunning(item)) return;
+        // a part file from an older version has no tag; remove it unless another download uses the same one
+        if (item.TempTag == null && !Items.Any(i => i != item && i.TempPath == item.TempPath))
+            try { File.Delete(item.TempPath); } catch { }
         lock (item.SyncRoot)
         {
             item.Segments = new List<Segment>();
@@ -224,14 +254,20 @@ public sealed class DownloadManager
         if (_engines.TryGetValue(e.Item.Id, out var current) && current == e)
             _engines.Remove(e.Item.Id);
         e.Item.Tick();
+        if (FindQueue(e.Item.QueueId) is { IsRunning: true } q)
+        {
+            var list = e.Item.Status == DownloadStatus.Completed ? q.RunCompleted
+                : e.Item.Status == DownloadStatus.Error ? q.RunFailed : null;
+            if (list?.Contains(e.Item) == false) list.Add(e.Item);
+        }
         if (e.Item.Status == DownloadStatus.Completed)
         {
-            if (FindQueue(e.Item.QueueId) is { } q) q.CompletedThisRun++;
             ItemCompleted?.Invoke(e.Item);
             ScanIfEnabled(e.Item);
         }
+        if (_startAgain.Remove(e.Item.Id) && e.Item.Status == DownloadStatus.Paused && Items.Contains(e.Item)) Start(e.Item);
         Save();
-        Pump();
+        Pump(e.Item);
     }
 
     // ------------------------------------------------------------------ queue membership and order
@@ -251,6 +287,7 @@ public sealed class DownloadManager
         {
             item.QueueOrder = NextOrder(queue.Id);
             item.QueueId = queue.Id;
+            _userPaused.Remove(item.Id);   // paused earlier by hand; now the queue decides
             if (!IsRunning(item) && item.Status is DownloadStatus.Paused or DownloadStatus.Error)
                 item.Status = DownloadStatus.Queued;
         }
@@ -300,6 +337,8 @@ public sealed class DownloadManager
         QueueStateChanged?.Invoke();
     }
 
+    bool HasWork(DownloadQueue q) => Items.Any(i => i.QueueId == q.Id && i.Status != DownloadStatus.Completed);
+
     public void StartQueue(DownloadQueue q)
     {
         foreach (var item in Items.Where(i => i.QueueId == q.Id))
@@ -312,7 +351,11 @@ public sealed class DownloadManager
                 item.ErrorMessage = null;
             }
         }
-        if (!q.IsRunning) q.CompletedThisRun = 0;
+        if (!q.IsRunning)
+        {
+            q.RunCompleted.Clear();
+            q.RunFailed.Clear();
+        }
         q.IsRunning = true;
         QueueStateChanged?.Invoke();
         Pump();
@@ -325,7 +368,8 @@ public sealed class DownloadManager
         QueueStateChanged?.Invoke();
     }
 
-    void Pump()
+    /// <param name="ended">The download that just ended, if that is why the queues are checked.</param>
+    void Pump(DownloadItem? ended = null)
     {
         foreach (var q in Queues.Where(q => q.IsRunning).ToList())
         {
@@ -340,16 +384,20 @@ public sealed class DownloadManager
                 active++;
             }
 
-            if (active == 0) FinishQueue(q);
+            // ended by pausing its last file: the user knows, no "finished" message
+            if (active == 0) FinishQueue(q, silent: ended?.QueueId == q.Id && ended.Status == DownloadStatus.Paused);
         }
     }
 
-    void FinishQueue(DownloadQueue q)
+    void FinishQueue(DownloadQueue q, bool silent)
     {
         q.IsRunning = false;
         QueueStateChanged?.Invoke();
-        Notify?.Invoke(Loc.T("NotifyQueueTitle"), Loc.F("NotifyQueueDoneNamed", q.DisplayName));
-        if (q.CompletedThisRun > 0 && q.FinishAction != QueueFinishAction.None)
+        // a failed file may have been downloaded or removed since
+        var failed = q.RunFailed.Where(i => i.Status == DownloadStatus.Error && Items.Contains(i)).ToList();
+        if (silent) return;   // also no shutting down: the queue was stopped, not finished
+        QueueFinished?.Invoke(q, q.RunCompleted.ToList(), failed);
+        if (q.RunCompleted.Count > 0 && q.FinishAction != QueueFinishAction.None)
             QueueFinishActionRequested?.Invoke(q, q.FinishAction);
     }
 
@@ -359,11 +407,11 @@ public sealed class DownloadManager
     /// Gives a download a new address (e.g. when the old link expired) and continues from where it stopped.
     /// Returns an error message, or null on success.
     /// </summary>
-    public async Task<string?> RefreshAddressAsync(DownloadItem item, string url, string? referrer = null, string? cookies = null, bool start = true)
+    public async Task<string?> RefreshAddressAsync(DownloadItem item, string url, string? referrer = null, string? cookies = null, bool start = true, string? userAgent = null)
     {
         try
         {
-            var probe = await DownloadEngine.ProbeAsync(url, referrer ?? item.Referrer, cookies ?? item.Cookies, item.UserAgent, CancellationToken.None);
+            var probe = await DownloadEngine.ProbeAsync(url, referrer ?? item.Referrer, cookies ?? item.Cookies, userAgent ?? item.UserAgent, CancellationToken.None);
             if (!item.IsStream && !item.IsSiteVideo && item.TotalSize > 0 && probe.Size > 0 && probe.Size != item.TotalSize)
                 return Loc.F("RefreshSizeMismatch", Format.Size(probe.Size), Format.Size(item.TotalSize));
             bool wasRunning = IsRunning(item);
@@ -375,6 +423,7 @@ public sealed class DownloadManager
             item.Url = url;
             if (referrer != null) item.Referrer = referrer;
             if (cookies != null) item.Cookies = cookies;
+            if (userAgent != null) item.UserAgent = userAgent;
             item.ErrorMessage = null;
             if (item.Status == DownloadStatus.Error) item.Status = DownloadStatus.Paused;
             Save();
@@ -400,7 +449,7 @@ public sealed class DownloadManager
         if (name == null) return null;
         var matches = Items.Where(i =>
                 i.Status is DownloadStatus.Error or DownloadStatus.Paused or DownloadStatus.Queued &&
-                !_engines.ContainsKey(i.Id) && !i.IsSiteVideo && i.TotalSize > 0 &&
+                !_engines.ContainsKey(i.Id) && !i.IsSiteVideo && (i.TotalSize > 0 || FailedBeforeStart(i, url)) &&
                 !string.Equals(i.Url, url, StringComparison.Ordinal) &&
                 (NameKey(i.FileName) == name || NameKey(Format.FileNameFromUrl(i.Url)) == name))
             .ToList();
@@ -408,6 +457,15 @@ public sealed class DownloadManager
         if (matches.Count > 1) matches = matches.Where(i => i.Status == DownloadStatus.Error).ToList();
         return matches.Count == 1 ? matches[0] : null;
     }
+
+    /// <summary>
+    /// A file whose link had expired before anything was known about it (added from a page, started later). There is
+    /// no size to compare, so it must be the same address apart from the "?…" part, and a real file type.
+    /// </summary>
+    static bool FailedBeforeStart(DownloadItem i, string url) =>
+        i.Status == DownloadStatus.Error && i.TotalSize <= 0 && i.Downloaded == 0 && Categories.Detect(i.FileName) != "Other" &&
+        Uri.TryCreate(i.Url, UriKind.Absolute, out var old) && Uri.TryCreate(url, UriKind.Absolute, out var now) &&
+        old.Host == now.Host && old.AbsolutePath == now.AbsolutePath;
 
     static string? NameKey(string? name)
     {
@@ -421,14 +479,14 @@ public sealed class DownloadManager
     /// other files continue right away. Returns the links that couldn't be used (e.g. a different size).
     /// </summary>
     public async Task<(int Renewed, List<(DownloadItem Item, string Error)> Failed)> RenewLinksAsync(
-        IEnumerable<(DownloadItem Item, string Url, string? Referrer, string? Cookies)> links)
+        IEnumerable<(DownloadItem Item, string Url, string? Referrer, string? Cookies)> links, string? userAgent = null)
     {
         int renewed = 0;
         var failed = new List<(DownloadItem, string)>();
         var queues = new HashSet<DownloadQueue>();
         foreach (var (item, url, referrer, cookies) in links)
         {
-            var error = await RefreshAddressAsync(item, url, referrer, string.IsNullOrEmpty(cookies) ? null : cookies, start: false);
+            var error = await RefreshAddressAsync(item, url, referrer, string.IsNullOrEmpty(cookies) ? null : cookies, start: false, string.IsNullOrWhiteSpace(userAgent) ? null : userAgent);
             if (error != null)
             {
                 failed.Add((item, error));
@@ -547,7 +605,7 @@ public sealed class DownloadManager
             if (q.StartEnabled && today && TimeSpan.TryParse(q.StartTime, out var start))
             {
                 DateTime? last = q.LastStartFire;
-                if (Due(now, start, ref last)) StartQueue(q);
+                if (Due(now, start, ref last) && HasWork(q)) StartQueue(q);
                 q.LastStartFire = last;
             }
 
@@ -600,7 +658,11 @@ public sealed class DownloadManager
         var arr = new JsonArray();
         foreach (var item in items)
             lock (item.SyncRoot)
-                arr.Add(JsonSerializer.SerializeToNode(item, Storage.Json));
+            {
+                var node = JsonSerializer.SerializeToNode(item, Storage.Json)!;
+                node[nameof(DownloadItem.Cookies)] = null;   // cookies are the user's logins; a list may be given to others
+                arr.Add(node);
+            }
         File.WriteAllText(path, arr.ToJsonString(Storage.Json));
     }
 
@@ -614,6 +676,9 @@ public sealed class DownloadManager
             if (Items.Any(i => i.Id == item.Id || (i.Url == item.Url && i.FileName == item.FileName))) continue;
             if (item.Status is DownloadStatus.Connecting or DownloadStatus.Downloading) item.Status = DownloadStatus.Paused;
             if (item.QueueId != null && FindQueue(item.QueueId) == null) item.QueueId = null;
+            if (item.QueueId == null && item.Status == DownloadStatus.Queued) item.Status = DownloadStatus.Paused;
+            if (item.TempTag?.All(char.IsAsciiHexDigit) == false) item.TempTag = null;
+            item.FileName = Format.SanitizeFileName(item.FileName);   // the list may come from someone else
             Items.Add(item);
             added++;
         }

@@ -46,7 +46,9 @@ public sealed class DownloadQueue : INotifyPropertyChanged
     [JsonIgnore] public string DisplayName => IsMain ? Loc.T("MainQueue") : Name;
     [JsonIgnore] public DateTime? LastStartFire { get; set; }
     [JsonIgnore] public DateTime? LastStopFire { get; set; }
-    [JsonIgnore] public int CompletedThisRun { get; set; }
+    /// <summary>Files finished / failed since the queue was started, for the summary at the end.</summary>
+    [JsonIgnore] public List<DownloadItem> RunCompleted { get; } = new();
+    [JsonIgnore] public List<DownloadItem> RunFailed { get; } = new();
 
     [JsonIgnore]
     public bool IsRunning

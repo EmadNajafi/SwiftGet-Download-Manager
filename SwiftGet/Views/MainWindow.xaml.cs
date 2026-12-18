@@ -73,12 +73,19 @@ public partial class MainWindow : Window
         BuildNav();
 
         _m.ItemCompleted += OnItemCompleted;
+        _m.QueueFinished += OnQueueFinished;
         _m.ProgressRequested += ShowDetails;
         _m.QueueFinishActionRequested += (q, action) => new CountdownWindow(q, action).Show();
         _m.Queues.CollectionChanged += (_, _) => RebuildQueueNodes();
         _m.Notify += ShowBalloon;
         _m.QueueStateChanged += UpdateStatus;
-        _m.Items.CollectionChanged += (_, _) => UpdateStatus();
+        _m.Items.CollectionChanged += (_, e) =>
+        {
+            // a deleted download's progress window has nothing to show any more
+            foreach (var i in e.OldItems?.Cast<DownloadItem>().ToList() ?? new())
+                if (_details.TryGetValue(i.Id, out var w)) w.Close();
+            UpdateStatus();
+        };
         Loc.I.LanguageChanged += OnLanguageChanged;
         ThemeManager.Changed += UpdateStatus;
 
@@ -99,7 +106,7 @@ public partial class MainWindow : Window
     string _lastClipboard = "";
     DateTime _lastClipboardTime;
 
-    /// <summary>Watches the clipboard; a copied link to a file opens the "New download" window (like IDM).</summary>
+    /// <summary>Watches the clipboard; a copied link to a file is offered for download in a small notice.</summary>
     void StartClipboardMonitor()
     {
         var hwnd = new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
@@ -128,9 +135,28 @@ public partial class MainWindow : Window
         if (_m.Items.Any(i => i.Url == text)) return;
         _lastClipboard = text;
         _lastClipboardTime = DateTime.Now;
-        var w = new AddDownloadWindow(_m, text) { Topmost = true };
-        w.Show();
-        w.Activate();
+        OfferCopiedLink(text);
+    }
+
+    ClipboardOfferWindow? _clipboardOffer;
+
+    void OfferCopiedLink(string url)
+    {
+        _clipboardOffer?.Close();   // only the latest copied link is offered
+        var offer = _clipboardOffer = new ClipboardOfferWindow(url);
+        offer.Closed += (_, _) => { if (_clipboardOffer == offer) _clipboardOffer = null; };
+        offer.DownloadRequested += () =>
+        {
+            var w = new AddDownloadWindow(_m, url) { Topmost = true };
+            w.Show();
+            w.Activate();
+        };
+        offer.NeverRequested += () =>
+        {
+            _m.Settings.MonitorClipboard = false;
+            _m.ApplySettings(_m.Settings);
+        };
+        offer.Show();
     }
 
     // ------------------------------------------------------------------ menu commands
@@ -183,8 +209,8 @@ public partial class MainWindow : Window
 
     void ResumeAll_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var i in _m.Items.Where(i => i.Status is DownloadStatus.Paused or DownloadStatus.Error or DownloadStatus.Queued).ToList())
-            _m.Start(i);
+        _m.ResumeAll();
+        UpdateStatus();
     }
 
     void DeleteCompleted_Click(object sender, RoutedEventArgs e)
@@ -523,7 +549,7 @@ public partial class MainWindow : Window
         if (_m.FindRenewable(r.Url, r.FileName) is { } old)
         {
             _ = RenewAsync(new List<(DownloadItem, string, string?, string?)> { (old, r.Url, r.Referrer, r.Cookies) },
-                failed => AddFromBrowser(r));
+                failed => AddFromBrowser(r), r.UserAgent);
             return;
         }
 
@@ -549,7 +575,7 @@ public partial class MainWindow : Window
 
     async Task ApplyRefreshAsync(DownloadItem item, BridgeRequest r)
     {
-        var error = await _m.RefreshAddressAsync(item, r.Url, r.Referrer, r.Cookies);
+        var error = await _m.RefreshAddressAsync(item, r.Url, r.Referrer, r.Cookies, userAgent: string.IsNullOrWhiteSpace(r.UserAgent) ? null : r.UserAgent);
         if (error != null) Dialogs.Info(null, error, warning: true);
         else ShowBalloon(Loc.T("RefreshTitle"), Loc.F("RefreshDone", item.FileName));
     }
@@ -573,7 +599,7 @@ public partial class MainWindow : Window
         {
             var list = items.ToList();
             if (list.Count == 0) return;
-            var links = list.Select(i => new LinkCandidate(i.Url, r.Referrer, i.Cookies, string.IsNullOrWhiteSpace(i.FileName) ? null : i.FileName));
+            var links = list.Select(i => new LinkCandidate(i.Url, r.Referrer, i.Cookies, string.IsNullOrWhiteSpace(i.FileName) ? null : i.FileName, r.UserAgent));
             var w = new LinksWindow(_m, links, Loc.T("LinksFromPage"), r.Title) { Topmost = true };
             w.Show();
             w.Activate();
@@ -582,13 +608,13 @@ public partial class MainWindow : Window
         ShowLinks(rest);
         if (renew.Count == 0) return;
         // links that turn out to be different files (other size) are offered in a second list
-        _ = RenewAsync(renew, failed => ShowLinks(failed.Select(f => r.Items.First(i => i.Url == f))));
+        _ = RenewAsync(renew, failed => ShowLinks(failed.Select(f => r.Items.First(i => i.Url == f))), r.UserAgent);
     }
 
     /// <summary>Renews links and tells the user; <paramref name="onFailed"/> gets the links that couldn't be used.</summary>
-    async Task RenewAsync(List<(DownloadItem Item, string Url, string? Referrer, string? Cookies)> links, Action<List<string>> onFailed)
+    async Task RenewAsync(List<(DownloadItem Item, string Url, string? Referrer, string? Cookies)> links, Action<List<string>> onFailed, string? userAgent)
     {
-        var (renewed, failed) = await _m.RenewLinksAsync(links);
+        var (renewed, failed) = await _m.RenewLinksAsync(links, userAgent);
         if (renewed > 0)
             ShowBalloon(Loc.T("RenewTitle"), renewed == 1
                 ? Loc.F("RenewOne", links.First(l => !failed.Any(f => f.Item == l.Item)).Item.FileName)
@@ -600,8 +626,32 @@ public partial class MainWindow : Window
     void OnItemCompleted(DownloadItem item)
     {
         if (_details.TryGetValue(item.Id, out var progress)) progress.Close();
-        if (_m.Settings.ShowCompleteDialog) new CompleteWindow(item).Show();
-        else ShowBalloon(Loc.T("NotifyComplete"), item.FileName);
+        if (_m.FindQueue(item.QueueId)?.IsRunning == true) return;   // one summary when the whole queue is done
+        if (!_m.Settings.ShowCompleteDialog) { ShowBalloon(Loc.T("NotifyComplete"), item.FileName); return; }
+        if (_complete != null) { _complete.Add(item); return; }
+        _complete = new CompleteWindow(item);
+        _complete.Closed += (_, _) => _complete = null;
+        _complete.Show();
+    }
+
+    CompleteWindow? _complete;
+    readonly List<QueueDoneWindow> _queueDone = new();
+
+    void OnQueueFinished(DownloadQueue q, List<DownloadItem> completed, List<DownloadItem> failed)
+    {
+        var title = Loc.F("NotifyQueueDoneNamed", q.DisplayName);
+        bool any = completed.Count + failed.Count > 0;
+        if (!any || !_m.Settings.ShowCompleteDialog)
+        {
+            ShowBalloon(any ? title : Loc.T("NotifyQueueTitle"), any ? QueueDoneWindow.Summary(completed.Count, failed.Count) : title);
+            return;
+        }
+        // the summary of an earlier run of this queue is out of date
+        foreach (var old in _queueDone.Where(w => w.QueueId == q.Id).ToList()) old.Close();
+        var done = new QueueDoneWindow(q, completed, failed);
+        _queueDone.Add(done);
+        done.Closed += (_, _) => _queueDone.Remove(done);
+        done.Show();
     }
 
     // ------------------------------------------------------------------ commands
@@ -614,7 +664,7 @@ public partial class MainWindow : Window
         try
         {
             var text = Clipboard.GetText().Trim();
-            if (Uri.TryCreate(text, UriKind.Absolute, out var u) && (u.Scheme == "http" || u.Scheme == "https"))
+            if (Uri.TryCreate(text, UriKind.Absolute, out var u) && u.Scheme is "http" or "https" or "ftp")
                 url = text;
         }
         catch { }
@@ -830,7 +880,6 @@ public partial class MainWindow : Window
         _tray.DoubleClick += (_, _) => ShowFromTray();
         // a notification can carry an action (e.g. "update available" opens the update window)
         _tray.BalloonTipClicked += (_, _) => { var a = _balloonAction; _balloonAction = null; a?.Invoke(); };
-        _tray.BalloonTipClosed += (_, _) => _balloonAction = null;
         RebuildTrayMenu();
     }
 

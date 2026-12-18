@@ -25,7 +25,8 @@ public static class Updater
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(20));
         using var resp = await Http.Client.SendAsync(req, cts.Token);
-        if (!resp.IsSuccessStatusCode) return null;
+        if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return null;   // no release yet
+        resp.EnsureSuccessStatusCode();   // "couldn't check" is not "up to date"
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token));
         var root = doc.RootElement;
         var tag = root.GetProperty("tag_name").GetString() ?? "";
@@ -71,8 +72,8 @@ public static class Updater
     /// <summary>Runs the installer silently; it closes SwiftGet, updates it and starts it again.</summary>
     public static void Install(string setupPath)
     {
-        // start the installer two seconds later, when this copy of SwiftGet has already closed
-        var args = $"/c ping 127.0.0.1 -n 3 >nul & start \"\" \"{setupPath}\" /SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1";
+        // start the installer a few seconds later, when this copy of SwiftGet has already closed
+        var args = $"/c ping 127.0.0.1 -n 6 >nul & start \"\" \"{setupPath}\" /SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1";
         Process.Start(new ProcessStartInfo("cmd.exe", args) { CreateNoWindow = true, UseShellExecute = false });
     }
 }

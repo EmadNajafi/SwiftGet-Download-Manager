@@ -110,15 +110,17 @@ public static class Storage
 
     public static T? Load<T>(string name)
     {
-        try
+        // the previous version is used when the file was damaged (e.g. the power went out while saving)
+        var path = Path.Combine(Dir, name);
+        foreach (var file in new[] { path, path + ".bak" })
         {
-            var path = Path.Combine(Dir, name);
-            return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json) : default;
+            try
+            {
+                if (File.Exists(file) && JsonSerializer.Deserialize<T>(File.ReadAllText(file), Json) is { } value) return value;
+            }
+            catch { }
         }
-        catch
-        {
-            return default;
-        }
+        return default;
     }
 
     public static void Save<T>(string name, T value) => WriteText(name, JsonSerializer.Serialize(value, Json));
@@ -128,7 +130,13 @@ public static class Storage
         Directory.CreateDirectory(Dir);
         var path = Path.Combine(Dir, name);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, text);
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+        {
+            fs.Write(System.Text.Encoding.UTF8.GetBytes(text));
+            fs.Flush(flushToDisk: true);
+        }
+        // keep the last good copy, unless the current file is the damaged one
+        try { if (File.Exists(path) && new FileInfo(path).Length > 0 && File.ReadAllBytes(path)[0] != 0) File.Copy(path, path + ".bak", overwrite: true); } catch { }
         File.Move(tmp, path, overwrite: true);
     }
 }
