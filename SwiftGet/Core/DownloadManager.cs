@@ -193,7 +193,7 @@ public sealed class DownloadManager
     /// <summary>Continues everything unfinished. Files in a queue continue through their queue, so they still run one after another.</summary>
     public void ResumeAll()
     {
-        foreach (var i in Items.Where(i => i.QueueId == null && i.Status is DownloadStatus.Paused or DownloadStatus.Error).ToList())
+        foreach (var i in Items.Where(i => i.QueueId == null && i.Status is DownloadStatus.Paused or DownloadStatus.Error or DownloadStatus.Queued).ToList())
             Start(i);
         foreach (var q in Queues.Where(HasWork).ToList()) StartQueue(q);
     }

@@ -108,6 +108,13 @@ public static class Storage
             ? custom
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SwiftGet");
 
+    /// <summary>-1 for an empty file; 0 is what a file damaged by a power cut usually starts with.</summary>
+    static int FirstByte(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return fs.ReadByte();
+    }
+
     public static T? Load<T>(string name)
     {
         // the previous version is used when the file was damaged (e.g. the power went out while saving)
@@ -136,7 +143,7 @@ public static class Storage
             fs.Flush(flushToDisk: true);
         }
         // keep the last good copy, unless the current file is the damaged one
-        try { if (File.Exists(path) && new FileInfo(path).Length > 0 && File.ReadAllBytes(path)[0] != 0) File.Copy(path, path + ".bak", overwrite: true); } catch { }
+        try { if (File.Exists(path) && FirstByte(path) > 0) File.Copy(path, path + ".bak", overwrite: true); } catch { }
         File.Move(tmp, path, overwrite: true);
     }
 }
