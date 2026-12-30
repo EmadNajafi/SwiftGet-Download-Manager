@@ -130,6 +130,17 @@ public static class Storage
         return default;
     }
 
+    /// <summary>Makes sure what was written to a file so far survives a power cut.</summary>
+    public static void FlushToDisk(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            fs.Flush(flushToDisk: true);
+        }
+        catch { }   // not started yet, or already finished
+    }
+
     public static void Save<T>(string name, T value) => WriteText(name, JsonSerializer.Serialize(value, Json));
 
     public static void WriteText(string name, string text)

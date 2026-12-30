@@ -1,6 +1,6 @@
 ; SwiftGet installer — build with build.ps1, or: ISCC.exe /DAppVersion=1.0.0 installer\SwiftGet.iss
 #ifndef AppVersion
-  #define AppVersion "2.1.3"
+  #define AppVersion "2.1.4"
 #endif
 #define AppName "SwiftGet"
 #define AppExe "SwiftGet.exe"
@@ -42,6 +42,8 @@ LicenseFile=..\LICENSE
 AppMutex=SwiftGet.SingleInstance
 CloseApplications=yes
 RestartApplications=no
+; the log of versions before 2.1.4 says "delete the whole folder" on uninstall; start a new one
+UninstallLogMode=overwrite
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} Setup
@@ -88,7 +90,11 @@ Filename: "{app}\{#AppExe}"; Parameters: "--browser-setup"; Description: "Set up
 Filename: "{app}\{#AppExe}"; Parameters: "--minimized"; Flags: nowait; Check: IsUpdate
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+; only SwiftGet's own folders (browsers add files to the extension folder); the user may keep other files next to it
+Type: filesandordirs; Name: "{app}\extension"
+Type: filesandordirs; Name: "{app}\extension-firefox"
+Type: filesandordirs; Name: "{app}\guide"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 function IsUpdate: Boolean;

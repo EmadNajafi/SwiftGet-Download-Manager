@@ -20,7 +20,9 @@ public static class SiteVideo
 {
     const string YtDlpUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
     const string FfmpegUrl = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip";
-    public const long YtDlpSize = 24L << 20, FfmpegSize = 87L << 20;
+    // yt-dlp needs a JavaScript runtime for YouTube; without one it is "deprecated" and qualities go missing
+    const string DenoUrl = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
+    public const long YtDlpSize = 24L << 20, FfmpegSize = 87L << 20, DenoSize = 43L << 20;
 
     public static string ToolsDir { get; } =
         Environment.GetEnvironmentVariable("SWIFTGET_TOOLS_DIR") is { Length: > 0 } custom
@@ -28,6 +30,7 @@ public static class SiteVideo
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SwiftGet", "tools");
 
     public static string YtDlpPath => Path.Combine(ToolsDir, "yt-dlp.exe");
+    static string DenoPath => Path.Combine(ToolsDir, "deno.exe");
     public static string BundledFfmpeg => Path.Combine(ToolsDir, "ffmpeg", "ffmpeg.exe");
 
     // sites whose pages hold a video that only yt-dlp can download
@@ -53,21 +56,24 @@ public static class SiteVideo
     public static string? FindFfmpeg(AppSettings s) => Ffmpeg.Find(s);
 
     /// <summary>Size of the tools still to download (0 = ready).</summary>
-    public static long MissingToolsSize(AppSettings s) =>
-        (File.Exists(YtDlpPath) ? 0 : YtDlpSize) + (FindFfmpeg(s) != null ? 0 : FfmpegSize);
+    public static long MissingToolsSize(AppSettings s, string url) =>
+        (File.Exists(YtDlpPath) ? 0 : YtDlpSize) + (FindFfmpeg(s) != null ? 0 : FfmpegSize) + (IsYouTube(url) && !File.Exists(DenoPath) ? DenoSize : 0);
+
+    static bool IsYouTube(string url) =>
+        url.Contains("youtube", StringComparison.OrdinalIgnoreCase) || url.Contains("youtu.be", StringComparison.OrdinalIgnoreCase);
 
     // ------------------------------------------------------------------ tools
 
     static readonly SemaphoreSlim ToolsLock = new(1, 1);
 
     /// <summary>Downloads yt-dlp and ffmpeg when missing, and keeps yt-dlp up to date (sites change often).</summary>
-    public static async Task EnsureToolsAsync(AppSettings s, IProgress<double>? progress, CancellationToken ct)
+    public static async Task EnsureToolsAsync(AppSettings s, string url, IProgress<double>? progress, CancellationToken ct)
     {
         await ToolsLock.WaitAsync(ct);
         try
         {
             Directory.CreateDirectory(ToolsDir);
-            long total = MissingToolsSize(s), done = 0;
+            long total = MissingToolsSize(s, url), done = 0;
             void Report(long bytes) => progress?.Report(total > 0 ? Math.Min(1, (done + bytes) / (double)total) : 1);
 
             if (!File.Exists(YtDlpPath))
@@ -87,7 +93,18 @@ public static class SiteVideo
                 catch { }
             }
 
-            if (FindFfmpeg(s) == null) await DownloadFfmpegAsync(Report, ct);
+            if (FindFfmpeg(s) == null)
+            {
+                await DownloadFfmpegAsync(Report, ct);
+                done += FfmpegSize;
+            }
+            if (IsYouTube(url) && (!File.Exists(DenoPath) || DateTime.Now - File.GetLastWriteTime(DenoPath) > TimeSpan.FromDays(90)))
+            {
+                // many videos also work without it, so a failure here doesn't stop the download
+                try { await DownloadDenoAsync(Report, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+            }
             progress?.Report(1);
         }
         finally
@@ -109,6 +126,17 @@ public static class SiteVideo
         {
             ToolsLock.Release();
         }
+    }
+
+    static async Task DownloadDenoAsync(Action<long> report, CancellationToken ct)
+    {
+        var zip = Path.Combine(ToolsDir, "deno.zip");
+        await DownloadFileAsync(DenoUrl, zip, report, ct);
+        var tmp = DenoPath + ".new";
+        using (var archive = ZipFile.OpenRead(zip)) archive.Entries.First(e => e.Name == "deno.exe").ExtractToFile(tmp, overwrite: true);
+        File.SetLastWriteTime(tmp, DateTime.Now);
+        File.Move(tmp, DenoPath, overwrite: true);
+        File.Delete(zip);
     }
 
     static async Task DownloadFfmpegAsync(Action<long> report, CancellationToken ct)
@@ -247,7 +275,7 @@ public static class SiteVideo
     /// <summary>Downloads the item's video into its parts folder and returns the finished file.</summary>
     public static async Task<string> DownloadAsync(AppSettings s, SpeedLimiter limiter, DownloadItem item, CancellationToken ct)
     {
-        await EnsureToolsAsync(s, null, ct);
+        await EnsureToolsAsync(s, item.Url, null, ct);
         var dir = item.StreamPartsDir;
         Directory.CreateDirectory(dir);
         try { File.SetAttributes(dir, FileAttributes.Directory | FileAttributes.Hidden); } catch { }
@@ -317,8 +345,9 @@ public static class SiteVideo
     static async Task<(int Code, string Output, string Error)> RunWithCookiesAsync(AppSettings s, string url, string? cookies,
         IEnumerable<string> args, Action<string>? onLine, CancellationToken ct, TimeSpan? timeout)
     {
+        bool youtube = IsYouTube(url);
         var baseArgs = args.Concat(ProxyArgs(s)).ToList();
-        bool youtube = url.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) || url.Contains("youtu.be", StringComparison.OrdinalIgnoreCase);
+        if (youtube && File.Exists(DenoPath)) baseArgs.AddRange(new[] { "--js-runtimes", "deno:" + DenoPath });
         if (string.IsNullOrWhiteSpace(cookies) || youtube)
         {
             var first = await RunAsync(baseArgs.Append("--").Append(url), onLine, ct, timeout);
@@ -417,6 +446,7 @@ public static class SiteVideo
     /// <summary>"ERROR: [youtube] abc: Video unavailable" → "Video unavailable".</summary>
     static string CleanError(string error)
     {
+        if (error.Contains("not a bot", StringComparison.OrdinalIgnoreCase)) return Loc.T("VideoSignIn");
         var line = error.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith("ERROR:")) ??
                    error.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "";
         line = System.Text.RegularExpressions.Regex.Replace(line, @"^ERROR:\s*(\[[^\]]+\]\s*)?([\w-]+:\s)?", "");

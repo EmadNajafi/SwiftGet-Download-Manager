@@ -53,7 +53,38 @@ public static class Ftp
         req.ContentOffset = offset;
         var reg = ct.Register(req.Abort);
         var resp = (FtpWebResponse)await req.GetResponseAsync();
-        return (resp.GetResponseStream(), new Owner(resp, reg, req));
+        var net = resp.GetResponseStream();
+        return (new DataStream(net, req), new Owner(resp, reg, req));
+    }
+
+    /// <summary>
+    /// Closing an FTP stream before the end of the file (a finished part) waits for the server's answer, up to 30 seconds
+    /// with servers that send none. Aborting first closes it at once.
+    /// </summary>
+    sealed class DataStream(Stream inner, FtpWebRequest req) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => inner.ReadAsync(buffer, ct);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => inner.ReadAsync(buffer, offset, count, ct);
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { req.Abort(); } catch { }
+                try { inner.Dispose(); } catch { }
+            }
+            base.Dispose(disposing);
+        }
     }
 
     sealed class Owner(FtpWebResponse resp, CancellationTokenRegistration reg, FtpWebRequest req) : IDisposable

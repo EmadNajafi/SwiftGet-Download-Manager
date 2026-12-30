@@ -261,7 +261,7 @@ public partial class QueuesWindow : Window
     }
 
     static bool IsTime(string? text) =>
-        TimeSpan.TryParse(text?.Trim(), out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1);
+        TimeSpan.TryParse(Format.LatinDigits(text), out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1);
 
-    static string Normalize(string text) => TimeSpan.Parse(text.Trim()).ToString(@"hh\:mm");
+    static string Normalize(string text) => TimeSpan.Parse(Format.LatinDigits(text)).ToString(@"hh\:mm");
 }

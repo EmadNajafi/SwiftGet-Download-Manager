@@ -27,7 +27,7 @@ public partial class BatchWindow : Window
         StarPanel.Visibility = pattern.Contains('*') ? Visibility.Visible : Visibility.Collapsed;
         try
         {
-            string? from = FromBox.Text, to = ToBox.Text;
+            string? from = Format.LatinDigits(FromBox.Text), to = Format.LatinDigits(ToBox.Text);
             if (pattern.Contains('*') && WidthBox.SelectedIndex > 0 && long.TryParse(from, out var f))
                 from = f.ToString().PadLeft(WidthBox.SelectedIndex + 1, '0');
             _links = BatchPattern.HasPattern(pattern) ? BatchPattern.Expand(pattern, from, to) : new();

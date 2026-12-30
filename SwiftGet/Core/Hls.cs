@@ -74,7 +74,7 @@ public static partial class HlsParser
 
     public static async Task<HlsPlaylist> LoadMediaAsync(string url, DownloadItem item, CancellationToken ct)
     {
-        var (text, baseUri, _) = await Http.GetTextAsync(url, item.Referrer, item.Cookies, item.UserAgent, ct);
+        var (text, baseUri, _) = await Http.GetTextAsync(url, item.Referrer, Http.CookiesFor(item, new Uri(url)), item.UserAgent, ct);
         return Parse(text, baseUri);
     }
 
@@ -252,11 +252,12 @@ public sealed class HlsDownloader
         {
             try
             {
-                var data = await Http.GetBytesAsync(part.Uri, _item.Referrer, _item.Cookies, _item.UserAgent, part.RangeStart, part.RangeLength, ct);
+                var data = await Http.GetBytesAsync(part.Uri, _item.Referrer, Http.CookiesFor(_item, part.Uri), _item.UserAgent, part.RangeStart, part.RangeLength, ct);
                 await _limiter.ConsumeAsync(data.Length, ct);
                 if (part.KeyUri != null) data = Decrypt(data, await KeyAsync(part.KeyUri, ct), part.Iv ?? SequenceIv(part.Sequence));
                 var tmp = file + ".tmp";
                 await File.WriteAllBytesAsync(tmp, data, ct);
+                Storage.FlushToDisk(tmp);   // a part that exists counts as done, also after a power cut
                 File.Move(tmp, file, overwrite: true);
                 lock (_item.SyncRoot)
                 {
@@ -278,7 +279,7 @@ public sealed class HlsDownloader
     async Task<byte[]> KeyAsync(Uri uri, CancellationToken ct)
     {
         lock (_keys) if (_keys.TryGetValue(uri, out var k)) return k;
-        var key = await Http.GetBytesAsync(uri, _item.Referrer, _item.Cookies, _item.UserAgent, null, null, ct);
+        var key = await Http.GetBytesAsync(uri, _item.Referrer, Http.CookiesFor(_item, uri), _item.UserAgent, null, null, ct);
         lock (_keys) _keys[uri] = key;
         return key;
     }

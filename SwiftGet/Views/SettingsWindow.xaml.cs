@@ -237,13 +237,13 @@ public partial class SettingsWindow : Window
     void Save_Click(object sender, RoutedEventArgs e)
     {
         if (!Path.IsPathRooted(FolderBox.Text.Trim())) { Fail(0, "ErrFolder"); return; }
-        if (!int.TryParse(ConcurrentBox.Text, out var concurrent) || concurrent < 1 || concurrent > 20) { Fail(1, "ErrConcurrent"); return; }
-        if (!int.TryParse(RetriesBox.Text, out var retries) || retries < 0 || retries > 100) { Fail(1, "ErrRetries"); return; }
-        if (!int.TryParse(SpeedBox.Text, out var speed) || speed < 0) { Fail(1, "ErrSpeed"); return; }
-        if (!int.TryParse(PortBox.Text, out var port) || port < 1024 || port > 65535) { Fail(1, "ErrPort"); return; }
+        if (!int.TryParse(Format.LatinDigits(ConcurrentBox.Text), out var concurrent) || concurrent < 1 || concurrent > 20) { Fail(1, "ErrConcurrent"); return; }
+        if (!int.TryParse(Format.LatinDigits(RetriesBox.Text), out var retries) || retries < 0 || retries > 100) { Fail(1, "ErrRetries"); return; }
+        if (!int.TryParse(Format.LatinDigits(SpeedBox.Text), out var speed) || speed < 0) { Fail(1, "ErrSpeed"); return; }
+        if (!int.TryParse(Format.LatinDigits(PortBox.Text), out var port) || port < 1024 || port > 65535) { Fail(1, "ErrPort"); return; }
         if (!IsTime(StartTimeBox.Text) || !IsTime(StopTimeBox.Text)) { Fail(2, "ErrTime"); return; }
 
-        if (ProxyManual.IsChecked == true && (string.IsNullOrWhiteSpace(ProxyHostBox.Text) || !int.TryParse(ProxyPortBox.Text, out var pp) || pp < 1 || pp > 65535))
+        if (ProxyManual.IsChecked == true && (string.IsNullOrWhiteSpace(ProxyHostBox.Text) || !int.TryParse(Format.LatinDigits(ProxyPortBox.Text), out var pp) || pp < 1 || pp > 65535))
         { Fail(1, "ErrProxy"); return; }
 
         // start from a copy so values that aren't on this window (update state, first-run flags…) are kept
@@ -252,7 +252,7 @@ public partial class SettingsWindow : Window
         r.ClipboardExtensions = ClipboardTypesBox.Text.Trim();
         r.ProxyMode = ProxyNone.IsChecked == true ? "None" : ProxyManual.IsChecked == true ? "Manual" : "System";
         r.ProxyHost = ProxyHostBox.Text.Trim();
-        r.ProxyPort = int.TryParse(ProxyPortBox.Text, out var proxyPort) ? proxyPort : 8080;
+        r.ProxyPort = int.TryParse(Format.LatinDigits(ProxyPortBox.Text), out var proxyPort) ? proxyPort : 8080;
         r.ProxyUser = ProxyUserBox.Text.Trim();
         r.ProxyPassword = Secret.Protect(ProxyPassBox.Password);
         r.SiteLogins = _logins;
@@ -281,9 +281,9 @@ public partial class SettingsWindow : Window
             Schedule = new ScheduleSettings
             {
                 StartEnabled = StartEnabledBox.IsChecked == true,
-                StartTime = StartTimeBox.Text.Trim(),
+                StartTime = Format.LatinDigits(StartTimeBox.Text),
                 StopEnabled = StopEnabledBox.IsChecked == true,
-                StopTime = StopTimeBox.Text.Trim(),
+                StopTime = Format.LatinDigits(StopTimeBox.Text),
                 Days = _dayBoxes.Select(b => b.IsChecked == true).ToArray(),
                 ShutdownWhenDone = ShutdownBox.IsChecked == true,
             },
@@ -375,5 +375,5 @@ public partial class SettingsWindow : Window
     }
 
     static bool IsTime(string text) =>
-        TimeSpan.TryParse(text.Trim(), out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1);
+        TimeSpan.TryParse(Format.LatinDigits(text), out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1);
 }

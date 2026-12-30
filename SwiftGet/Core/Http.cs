@@ -120,6 +120,11 @@ public static class Http
         return req;
     }
 
+    /// <summary>The download's cookies, only if this address belongs to the same site (video parts often come from another one).</summary>
+    public static string? CookiesFor(Models.DownloadItem item, Uri uri) =>
+        Uri.TryCreate(item.Url, UriKind.Absolute, out var own) && SameSite(own, uri) && !(own.Scheme == "https" && uri.Scheme == "http")
+            ? item.Cookies : null;
+
     /// <summary>Downloads a small text resource (playlists, HTML pages).</summary>
     public static async Task<(string Text, Uri FinalUri, string? ContentType)> GetTextAsync(
         string url, string? referrer, string? cookies, string? userAgent, CancellationToken ct)

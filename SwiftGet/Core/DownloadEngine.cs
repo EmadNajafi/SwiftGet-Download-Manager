@@ -140,6 +140,7 @@ public sealed class DownloadEngine
                 throw new IOException(Loc.T("ErrSizeMismatch"));
             if (_item.TotalSize <= 0) _item.TotalSize = got;
 
+            Storage.FlushToDisk(_item.TempPath);
             Finish(_item.TempPath);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -155,6 +156,7 @@ public sealed class DownloadEngine
         {
             lock (_item.SyncRoot)
                 foreach (var s in _item.Segments) s.Active = false;
+            if (_item.Status is DownloadStatus.Paused or DownloadStatus.Error && _item.ResumeSupported) Storage.FlushToDisk(_item.TempPath);
             Finished?.Invoke(this);
             _cts.Dispose();
         }
@@ -405,7 +407,7 @@ public sealed class DownloadEngine
             {
                 throw;
             }
-            catch (Exception ex) when (IsBusy(ex) && GiveUpPart(seg))
+            catch (Exception ex) when ((IsBusy(ex) || IsFtpLimit(ex)) && GiveUpPart(seg))
             {
                 return false;
             }
@@ -478,13 +480,20 @@ public sealed class DownloadEngine
 
     /// <summary>The server is busy or limiting us (try again later), not "the file doesn't exist".</summary>
     static bool IsBusy(Exception ex) =>
-        ex is HttpRequestException { StatusCode: HttpStatusCode s } &&
-        (int)s is 408 or 425 or 429 or 500 or 502 or 503 or 504;
+        ex is HttpRequestException { StatusCode: HttpStatusCode s } && (int)s is 408 or 425 or 429 or 500 or 502 or 503 or 504 ||
+        ex is WebException { Response: FtpWebResponse { StatusCode: FtpStatusCode.ServiceNotAvailable } };   // 421 too many connections
+
+    /// <summary>
+    /// Many FTP servers allow only a few connections and refuse the others with 421, or 530 ("too many users").
+    /// 530 also means a wrong password, so it only counts while another connection is downloading.
+    /// </summary>
+    static bool IsFtpLimit(Exception ex) =>
+        ex is WebException { Response: FtpWebResponse { StatusCode: FtpStatusCode.ServiceNotAvailable or FtpStatusCode.NotLoggedIn } };
 
     /// <summary>Worth trying again: a busy server, or the network/connection failing.</summary>
     static bool IsTransient(Exception ex) =>
         IsBusy(ex) || ex is HttpRequestException { StatusCode: null } || ex is IOException || ex is TimeoutException ||
-        ex is TaskCanceledException || ex is System.Net.Sockets.SocketException;
+        ex is TaskCanceledException || ex is System.Net.Sockets.SocketException || ex is WebException { Response: null };
 
     /// <summary>3, 6, 12, 24, 48, 60… seconds, or what the server asked for (up to two minutes).</summary>
     static TimeSpan RetryDelay(int attempt, Exception ex)

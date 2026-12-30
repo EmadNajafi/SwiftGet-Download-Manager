@@ -39,7 +39,7 @@ public partial class VideoWindow : Window
 
     async Task BeginAsync()
     {
-        long missing = SiteVideo.MissingToolsSize(_m.Settings);
+        long missing = SiteVideo.MissingToolsSize(_m.Settings, _url);
         if (missing > 0)
         {
             ShowStatus(Loc.F("VideoToolsNeeded", Format.Size(missing)), busy: false, tools: true);
@@ -73,7 +73,7 @@ public partial class VideoWindow : Window
         });
         try
         {
-            await SiteVideo.EnsureToolsAsync(_m.Settings, progress, _cts.Token);
+            await SiteVideo.EnsureToolsAsync(_m.Settings, _url, progress, _cts.Token);
         }
         catch (OperationCanceledException) { return; }
         catch (Exception ex)
@@ -92,7 +92,7 @@ public partial class VideoWindow : Window
         try
         {
             // keeps yt-dlp current first (sites change often); quick when it is
-            await SiteVideo.EnsureToolsAsync(_m.Settings, null, _cts.Token);
+            await SiteVideo.EnsureToolsAsync(_m.Settings, _url, null, _cts.Token);
             _info = await SiteVideo.GetInfoAsync(_m.Settings, _url, _cookies, _cts.Token);
         }
         catch (OperationCanceledException) { return; }

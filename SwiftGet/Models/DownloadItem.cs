@@ -37,7 +37,22 @@ public sealed class DownloadItem : INotifyPropertyChanged
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Url { get => _url; set => Set(ref _url, value); }
     public string? Referrer { get; set; }
-    public string? Cookies { get; set; }
+    [JsonIgnore] public string? Cookies { get => _cookies; set { _cookies = value; _cookiesStored = null; } }
+    string? _cookies, _cookiesStored;
+
+    /// <summary>Cookies are the user's logins, so the list file holds them encrypted. Files of older versions have them as plain text.</summary>
+    [JsonPropertyName("Cookies")]
+    public string? StoredCookies
+    {
+        get => string.IsNullOrEmpty(_cookies) ? null : _cookiesStored ??= SecretPrefix + Secret.Protect(_cookies);
+        set
+        {
+            bool secret = value?.StartsWith(SecretPrefix) == true;
+            _cookies = secret ? Secret.Unprotect(value![SecretPrefix.Length..]) : value;
+            _cookiesStored = secret ? value : null;
+        }
+    }
+    const string SecretPrefix = "dpapi:";
     public string? UserAgent { get; set; }
     /// <summary>True while the file name is only a guess from the URL and the server may supply a better one.</summary>
     public bool AutoFileName { get; set; }

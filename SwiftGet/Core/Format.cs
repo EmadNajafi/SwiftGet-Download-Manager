@@ -49,6 +49,10 @@ public static class Format
         return "download";
     }
 
+    /// <summary>"۰۷:۳۰" → "07:30": the Persian keyboard types Persian digits, which .NET doesn't read as numbers.</summary>
+    public static string LatinDigits(string? text) =>
+        string.Concat((text ?? "").Trim().Select(c => c is >= '۰' and <= '۹' ? (char)(c - '۰' + '0') : c is >= '٠' and <= '٩' ? (char)(c - '٠' + '0') : c));
+
     public static string SanitizeFileName(string name)
     {
         var invalid = Path.GetInvalidFileNameChars();

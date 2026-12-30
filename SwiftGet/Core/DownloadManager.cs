@@ -16,6 +16,9 @@ public sealed class DownloadManager
     readonly Dictionary<Guid, DownloadEngine> _engines = new();
     readonly HashSet<Guid> _userPaused = new();
     readonly HashSet<Guid> _startAgain = new();
+    /// <summary>A finished queue's action (shut down…), waiting for the other downloads to end.</summary>
+    (DownloadQueue Queue, QueueFinishAction Action, bool Announced)? _pendingAction;
+    readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
     readonly DispatcherTimer _tick;
     readonly DispatcherTimer _scheduleTimer;
     int _tickCount;
@@ -183,6 +186,7 @@ public sealed class DownloadManager
     {
         foreach (var q in Queues.Where(q => q.IsRunning).ToList()) StopQueue(q);
         _startAgain.Clear();
+        _pendingAction = null;
         foreach (var e in _engines.Values.ToList())
         {
             _userPaused.Add(e.Item.Id);
@@ -351,6 +355,7 @@ public sealed class DownloadManager
                 item.ErrorMessage = null;
             }
         }
+        if (_pendingAction?.Queue == q) _pendingAction = null;   // it runs again, and decides again at its end
         if (!q.IsRunning)
         {
             q.RunCompleted.Clear();
@@ -361,8 +366,11 @@ public sealed class DownloadManager
         Pump();
     }
 
-    public void StopQueue(DownloadQueue q)
+    public void StopQueue(DownloadQueue q) => StopQueue(q, byUser: true);
+
+    void StopQueue(DownloadQueue q, bool byUser)
     {
+        if (byUser) _pendingAction = null;   // the user is here and changed their mind: don't shut down
         q.IsRunning = false;
         foreach (var e in _engines.Values.Where(e => e.Item.QueueId == q.Id).ToList()) e.Stop();
         QueueStateChanged?.Invoke();
@@ -387,6 +395,23 @@ public sealed class DownloadManager
             // ended by pausing its last file: the user knows, no "finished" message
             if (active == 0) FinishQueue(q, silent: ended?.QueueId == q.Id && ended.Status == DownloadStatus.Paused);
         }
+        RunPendingAction(ended);
+    }
+
+    /// <summary>Runs a finished queue's action once nothing else is downloading.</summary>
+    void RunPendingAction(DownloadItem? ended)
+    {
+        if (_pendingAction is not { } p) return;
+        if (_engines.Count > 0 || AnyQueueRunning)
+        {
+            if (!p.Announced) Notify?.Invoke(Loc.F("NotifyQueueDoneNamed", p.Queue.DisplayName), Loc.T("NotifyActionWaits"));
+            _pendingAction = p with { Announced = true };
+            return;
+        }
+        _pendingAction = null;
+        // the last download was paused or deleted by the user, so someone is working at the computer
+        if (ended is { Status: DownloadStatus.Paused } && (_userPaused.Contains(ended.Id) || !Items.Contains(ended))) return;
+        QueueFinishActionRequested?.Invoke(p.Queue, p.Action);
     }
 
     void FinishQueue(DownloadQueue q, bool silent)
@@ -398,7 +423,11 @@ public sealed class DownloadManager
         if (silent) return;   // also no shutting down: the queue was stopped, not finished
         QueueFinished?.Invoke(q, q.RunCompleted.ToList(), failed);
         if (q.RunCompleted.Count > 0 && q.FinishAction != QueueFinishAction.None)
-            QueueFinishActionRequested?.Invoke(q, q.FinishAction);
+        {
+            // two queues with different actions: the stronger one (shut down > sleep > exit)
+            var action = _pendingAction is { } p && p.Action > q.FinishAction ? p.Action : q.FinishAction;
+            _pendingAction = (q, action, false);
+        }
     }
 
     // ------------------------------------------------------------------ refresh address
@@ -407,12 +436,15 @@ public sealed class DownloadManager
     /// Gives a download a new address (e.g. when the old link expired) and continues from where it stopped.
     /// Returns an error message, or null on success.
     /// </summary>
-    public async Task<string?> RefreshAddressAsync(DownloadItem item, string url, string? referrer = null, string? cookies = null, bool start = true, string? userAgent = null)
+    public async Task<string?> RefreshAddressAsync(DownloadItem item, string url, string? referrer = null, string? cookies = null, bool start = true, string? userAgent = null, bool sameSizeOnly = false)
     {
         try
         {
             var probe = await DownloadEngine.ProbeAsync(url, referrer ?? item.Referrer, cookies ?? item.Cookies, userAgent ?? item.UserAgent, CancellationToken.None);
             if (!item.IsStream && !item.IsSiteVideo && item.TotalSize > 0 && probe.Size > 0 && probe.Size != item.TotalSize)
+                return Loc.F("RefreshSizeMismatch", Format.Size(probe.Size), Format.Size(item.TotalSize));
+            // found by name alone: without a size it could be another file (or a login page), so leave this one as it is
+            if (sameSizeOnly && item.TotalSize > 0 && probe.Size != item.TotalSize)
                 return Loc.F("RefreshSizeMismatch", Format.Size(probe.Size), Format.Size(item.TotalSize));
             bool wasRunning = IsRunning(item);
             if (_engines.TryGetValue(item.Id, out var e))
@@ -486,7 +518,7 @@ public sealed class DownloadManager
         var queues = new HashSet<DownloadQueue>();
         foreach (var (item, url, referrer, cookies) in links)
         {
-            var error = await RefreshAddressAsync(item, url, referrer, string.IsNullOrEmpty(cookies) ? null : cookies, start: false, string.IsNullOrWhiteSpace(userAgent) ? null : userAgent);
+            var error = await RefreshAddressAsync(item, url, referrer, string.IsNullOrEmpty(cookies) ? null : cookies, start: false, string.IsNullOrWhiteSpace(userAgent) ? null : userAgent, sameSizeOnly: true);
             if (error != null)
             {
                 failed.Add((item, error));
@@ -598,9 +630,10 @@ public sealed class DownloadManager
         _ = SyncQueuesAsync();
         foreach (var q in Queues.ToList())
         {
-            bool today = q.StartMode == QueueStartMode.Once
-                ? q.OnceDate.Date == now.Date
-                : q.Days.Length == 7 && q.Days[(int)now.DayOfWeek];
+            bool Scheduled(DateTime d) => q.StartMode == QueueStartMode.Once
+                ? q.OnceDate.Date == d.Date
+                : q.Days.Length == 7 && q.Days[(int)d.DayOfWeek];
+            bool today = Scheduled(now);
 
             if (q.StartEnabled && today && TimeSpan.TryParse(q.StartTime, out var start))
             {
@@ -609,12 +642,13 @@ public sealed class DownloadManager
                 q.LastStartFire = last;
             }
 
-            // the stop time applies on the days the queue is scheduled (or every day when it has no start time)
-            bool stopToday = !q.StartEnabled || today;
-            if (q.StopEnabled && stopToday && TimeSpan.TryParse(q.StopTime, out var stop))
+            // the stop time applies on the days the queue is scheduled (or every day when it has no start time);
+            // 23:00 → 07:00 runs over midnight, so then it belongs to the day before
+            if (q.StopEnabled && TimeSpan.TryParse(q.StopTime, out var stop) &&
+                (!q.StartEnabled || today || (Scheduled(now.AddDays(-1)) && TimeSpan.TryParse(q.StartTime, out var from) && stop <= from)))
             {
                 DateTime? last = q.LastStopFire;
-                if (Due(now, stop, ref last) && q.IsRunning) StopQueue(q);
+                if (Due(now, stop, ref last) && q.IsRunning) StopQueue(q, byUser: false);
                 q.LastStopFire = last;
             }
         }
@@ -639,17 +673,43 @@ public sealed class DownloadManager
         if (++_tickCount % 10 == 0 && _engines.Count > 0) Save();
     }
 
+    bool _saveQueued;
+    int _saveVersion;
+    Task _writer = Task.CompletedTask;
+
+    /// <summary>Saves the list in a moment. Many changes in a row (deleting 700 files) are written once.</summary>
     public void Save()
     {
+        if (_saveQueued) return;
+        _saveQueued = true;
+        _dispatcher.BeginInvoke(() => { if (_saveQueued) SaveNow(); }, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// Writes the list on a background thread. The part files go to the disk first: otherwise the list could count
+    /// bytes that a power cut then loses, and the finished file would have a hole in it.
+    /// </summary>
+    Task SaveNow()
+    {
+        _saveQueued = false;
         try
         {
             var arr = new JsonArray();
             foreach (var item in Items)
                 lock (item.SyncRoot)
                     arr.Add(JsonSerializer.SerializeToNode(item, Storage.Json));
-            Storage.WriteText(ItemsFile, arr.ToJsonString(Storage.Json));
+            var text = arr.ToJsonString(Storage.Json);
+            var parts = _engines.Values.Select(e => e.Item).Where(i => i.ResumeSupported && !i.IsStream && !i.IsSiteVideo).Select(i => i.TempPath).ToList();
+            int version = ++_saveVersion;
+            _writer = _writer.ContinueWith(_ =>
+            {
+                if (version != Volatile.Read(ref _saveVersion)) return;   // a newer list is already waiting
+                foreach (var p in parts) Storage.FlushToDisk(p);
+                try { Storage.WriteText(ItemsFile, text); } catch { }
+            }, TaskScheduler.Default);
         }
         catch { }
+        return _writer;
     }
 
     /// <summary>Writes downloads to a SwiftGet list file (JSON) that can be imported on another computer.</summary>
@@ -756,8 +816,8 @@ public sealed class DownloadManager
         var tasks = _engines.Values.Select(e => { e.Stop(); return e.RunningTask; }).ToArray();
         try { Task.WaitAll(tasks, TimeSpan.FromSeconds(3)); } catch { }
         foreach (var item in Items.Where(i => i.IsRunning)) item.Status = DownloadStatus.Paused;
-        Save();
+        try { SaveNow().Wait(TimeSpan.FromSeconds(10)); } catch { }
         SaveQueues();
-        Storage.Save(SettingsFile, Settings);
+        try { Storage.Save(SettingsFile, Settings); } catch { }
     }
 }
