@@ -140,7 +140,6 @@ public sealed class DownloadEngine
                 throw new IOException(Loc.T("ErrSizeMismatch"));
             if (_item.TotalSize <= 0) _item.TotalSize = got;
 
-            Storage.FlushToDisk(_item.TempPath);
             Finish(_item.TempPath);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
